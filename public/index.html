@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CropFlow | كروب فلو</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Cairo', sans-serif; }
+    body { background: #FAFAF8; color: #1F2937; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .sheet-shadow { box-shadow: 0 -10px 40px rgba(0,0,0,0.08); }
+    @keyframes sheetUp {
+      from { transform: translateY(24px); opacity: 0; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .animate-sheet { animation: sheetUp 0.22s ease-out; }
+    @keyframes toastIn {
+      from { transform: translate(-50%, 16px); opacity: 0; }
+      to { transform: translate(-50%, 0); opacity: 1; }
+    }
+    .animate-toast { animation: toastIn 0.2s ease-out; }
+    #splashScreen {
+      background: #FBFDFB;
+      opacity: 1;
+      transition: opacity 0.55s ease-out;
+    }
+    #splashScreen.splash-hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Responsive Layout: Mobile-first -> Tablet -> Laptop */
+    body {
+      background: #FAFAF8 !important;
+      color: #1F2937;
+    }
+    #app {
+      width: 100%;
+      max-width: 440px !important;
+      margin: 0 auto;
+    }
+    #productGrid,
+    #farmProductGrid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+    }
+
+    @media (min-width: 768px) {
+      #app {
+        max-width: 900px !important;
+      }
+      #mainHeader,
+      #view-home,
+      #view-farm {
+        padding-left: 24px;
+        padding-right: 24px;
+      }
+      #view-auth {
+        max-width: 480px;
+        margin: 0 auto;
+      }
+      #view-farmer {
+        max-width: 720px;
+        margin: 0 auto;
+      }
+      #productGrid,
+      #farmProductGrid {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+      }
+      /* Convert Bottom Sheets to centered modals on Tablet/Desktop */
+      #productModal,
+      #cartModal,
+      #editProductModal,
+      #orderSuccessModal {
+        align-items: center !important;
+        padding: 24px;
+      }
+      #productModal > div,
+      #cartModal > div,
+      #editProductModal > div,
+      #orderSuccessModal > div {
+        max-width: 520px !important;
+        width: 100%;
+        border-radius: 2rem !important;
+        max-height: 88vh;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.14);
+      }
+    }
+
+    @media (min-width: 1024px) {
+      #app {
+        max-width: 1200px !important;
+      }
+      #mainHeader,
+      #view-home,
+      #view-farm {
+        padding-left: 32px;
+        padding-right: 32px;
+      }
+      #productGrid,
+      #farmProductGrid {
+        grid-template-columns: repeat(4, 1fr);
+        gap: 20px;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex justify-center bg-[#F2F2EE]">
+
+  <!-- Mobile-first Soft Shell -->
+  <div id="app" class="w-full max-w-[440px] min-h-screen bg-[#FAFAF8] relative overflow-x-hidden shadow-xl pb-24">
+
+    <!-- Soft One-Time Splash Screen -->
+    <div id="splashScreen" class="fixed inset-y-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] z-[100] flex items-center justify-center overflow-hidden" aria-hidden="true">
+      <img src="assets/splash.jpg" alt="CropFlow" class="w-full h-full object-cover" />
+    </div>
+    <script>
+      (function () {
+        var el = document.getElementById('splashScreen');
+        if (!el) return;
+        var seen = false;
+        try { seen = sessionStorage.getItem('cropflow_splash_seen') === '1'; } catch (e) {}
+        if (seen) {
+          el.style.display = 'none';
+          return;
+        }
+        try { sessionStorage.setItem('cropflow_splash_seen', '1'); } catch (e) {}
+        setTimeout(function () {
+          el.classList.add('splash-hide');
+          setTimeout(function () {
+            el.style.display = 'none';
+          }, 560);
+        }, 650);
+      })();
+    </script>
+
+    <!-- Header -->
+    <header id="mainHeader" class="sticky top-0 z-30 bg-[#FAFAF8]/90 backdrop-blur-md px-4 pt-3 pb-2 border-b border-stone-200/70">
+      <div class="flex items-center justify-between">
+        <button onclick="navigate('home')" class="flex items-center gap-2">
+          <div class="w-9 h-9 rounded-2xl bg-emerald-50 flex items-center justify-center border border-emerald-100 overflow-hidden">
+            <img src="assets/logo.png" alt="CropFlow" class="w-6 h-6 object-contain" />
+          </div>
+          <div class="text-right">
+            <h1 class="text-base font-extrabold text-stone-800 leading-tight">CropFlow</h1>
+            <p class="text-[10px] text-stone-400 leading-tight">سوق المحاصيل الطازجة</p>
+          </div>
+        </button>
+
+        <div class="flex items-center gap-2">
+          <button id="farmerDashBtn" onclick="navigate('farmer')" class="hidden text-xs font-semibold px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100">
+            لوحة مزرعتي
+          </button>
+          <button onclick="handleCartOpen()" class="relative w-10 h-10 rounded-full bg-white border border-stone-200 flex items-center justify-center shadow-sm" aria-label="السلة">
+            <span class="text-base">🛒</span>
+            <span id="cartBadge" class="hidden absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center">0</span>
+          </button>
+          <button id="userBtn" onclick="handleUserBtn()" class="w-10 h-10 rounded-full bg-white border border-stone-200 flex items-center justify-center shadow-sm text-sm font-bold text-stone-700" aria-label="الحساب">
+            👤
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- HOME / GUEST BROWSE VIEW -->
+    <main id="view-home" class="px-4 pt-3">
+      <!-- Search -->
+      <div class="relative mb-3">
+        <input id="searchInput" oninput="renderProducts()" type="text" placeholder="ابحث عن محصول أو مزرعة..."
+          class="w-full bg-white border border-stone-200 rounded-2xl py-2.5 pr-10 pl-4 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400" />
+        <span class="absolute right-3.5 top-1/2 -translate-y-1/2 text-stone-400 text-sm">🔍</span>
+      </div>
+
+      <!-- Category Pills -->
+      <div id="categoryBar" class="flex gap-2 overflow-x-auto no-scrollbar pb-2 mb-2"></div>
+
+      <!-- Soft Average Price Pill (only when category/search active) -->
+      <div id="avgBanner" class="hidden mb-3 px-3.5 py-2 rounded-2xl bg-emerald-50/80 border border-emerald-100 flex items-center justify-between text-xs text-emerald-800">
+        <span id="avgText" class="font-medium"></span>
+        <span class="text-[10px] bg-white px-2 py-0.5 rounded-full text-emerald-700 border border-emerald-100">متوسط السوق</span>
+      </div>
+
+      <!-- 2-Column Clean Photo Grid -->
+      <div id="productGrid" class="grid grid-cols-2 gap-3"></div>
+      <div id="emptyGridState" class="hidden text-center py-12 text-xs text-stone-400">
+        لا توجد محاصيل مطابقة لبحثك حالياً
+      </div>
+    </main>
+
+    <!-- FARM STOREFRONT VIEW -->
+    <section id="view-farm" class="hidden px-4 pt-3">
+      <button onclick="navigate('home')" class="mb-3 inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 bg-white border border-stone-200 px-3 py-1.5 rounded-full">
+        <span>→</span> رجوع للسوق
+      </button>
+      <div id="farmHeader" class="bg-white rounded-3xl p-4 border border-stone-200/80 mb-4 flex items-center gap-3.5 shadow-sm"></div>
+      <h3 class="text-sm font-bold text-stone-800 mb-3">محاصيل المزرعة</h3>
+      <div id="farmProductGrid" class="grid grid-cols-2 gap-3"></div>
+      <div id="farmEmptyState" class="hidden text-center py-10 text-xs text-stone-400">
+        لا توجد محاصيل مضافة لهذه المزرعة بعد
+      </div>
+    </section>
+
+    <!-- AUTH VIEW (Clean with only soft back button) -->
+    <section id="view-auth" class="hidden px-5 pt-4 pb-8 min-h-screen bg-[#FAFAF8]">
+      <div class="flex items-center justify-between mb-6">
+        <button onclick="goBackFromAuth()" class="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 bg-white border border-stone-200 px-3.5 py-2 rounded-full shadow-sm">
+          <span>→</span> رجوع
+        </button>
+      </div>
+
+      <div class="text-center mb-6">
+        <div class="w-14 h-14 mx-auto rounded-3xl bg-emerald-50 border border-emerald-100 flex items-center justify-center mb-3 overflow-hidden">
+          <img src="assets/logo.png" alt="CropFlow" class="w-10 h-10 object-contain" />
+        </div>
+        <h2 class="text-xl font-extrabold text-stone-800">CropFlow</h2>
+        <p class="text-xs text-stone-500 mt-1">سجّل دخولك لحفظ السلة والتواصل مع المزارعين</p>
+      </div>
+
+      <div class="bg-white rounded-3xl p-5 border border-stone-200/80 shadow-sm">
+        <!-- Tabs -->
+        <div class="grid grid-cols-2 bg-stone-100 p-1 rounded-2xl mb-5">
+          <button id="tabLogin" type="button" onclick="setAuthTab('login')" class="py-2 rounded-xl text-xs font-bold bg-white text-stone-800 shadow-sm">تسجيل الدخول</button>
+          <button id="tabSignup" type="button" onclick="setAuthTab('signup')" class="py-2 rounded-xl text-xs font-semibold text-stone-500">إنشاء حساب</button>
+        </div>
+
+        <div id="authError" class="hidden mb-3 px-3.5 py-2.5 rounded-2xl bg-rose-50 border border-rose-100 text-xs text-rose-700 font-medium"></div>
+
+        <form id="authForm" onsubmit="submitAuth(event)" class="space-y-3.5">
+          <div id="nameField" class="hidden">
+            <label class="block text-xs font-semibold text-stone-600 mb-1">الاسم الكامل</label>
+            <input id="signupName" type="text" placeholder="مثال: مطعم الريف الطازج" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-stone-600 mb-1">البريد الإلكتروني</label>
+            <input id="authEmail" type="email" required placeholder="example@mail.com" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+
+          <div id="buyerPhoneField" class="hidden">
+            <label class="block text-xs font-semibold text-stone-600 mb-1">رقم الهاتف / واتساب</label>
+            <input id="signupBuyerPhone" type="tel" placeholder="078xxxxxxx" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-stone-600 mb-1">كلمة المرور</label>
+            <input id="authPassword" type="password" required minlength="6" placeholder="••••••••" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+
+          <!-- Farmer Toggle (Signup Only) -->
+          <div id="farmerToggleWrap" class="hidden pt-1">
+            <label class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50/60 border border-emerald-100 cursor-pointer">
+              <div>
+                <p class="text-xs font-bold text-emerald-900">التسجيل كحساب مزارع</p>
+                <p class="text-[11px] text-emerald-700/80">لنشر محاصيلك وتلقي طلبات المتاجر</p>
+              </div>
+              <span class="relative inline-flex items-center shrink-0">
+                <input id="isFarmerCheck" type="checkbox" onchange="toggleFarmerFields()" class="sr-only peer" />
+                <span class="w-11 h-6 bg-stone-200 rounded-full peer peer-checked:bg-emerald-600 transition-colors"></span>
+                <span class="absolute right-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform peer-checked:-translate-x-5"></span>
+              </span>
+            </label>
+
+            <div id="farmerFields" class="hidden space-y-3 mt-3 pt-3 border-t border-stone-100">
+              <div>
+                <label class="block text-xs font-semibold text-stone-600 mb-1">اسم المزرعة</label>
+                <input id="signupFarmName" type="text" placeholder="مثال: مزرعة الوادي الأخضر" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-stone-600 mb-1">المنطقة / المحافظة</label>
+                <input id="signupFarmLoc" type="text" placeholder="مثال: الأغوار الشمالية" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-stone-600 mb-1">رقم الهاتف / واتساب المزرعة</label>
+                <input id="signupFarmPhone" type="tel" placeholder="079xxxxxxx" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" id="authSubmitBtn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition mt-2 disabled:opacity-60">
+            متابعة وتسجيل الدخول
+          </button>
+        </form>
+      </div>
+
+      <!-- Subtle single-line demo hint -->
+      <p class="mt-4 text-center text-[10px] leading-relaxed text-stone-400 px-2">
+        للتجربة — مزارع: <span dir="ltr" class="font-medium text-stone-500">farmer@cropflow.demo</span> · مشتري: <span dir="ltr" class="font-medium text-stone-500">buyer@cropflow.demo</span> · كلمة المرور: <span dir="ltr" class="font-medium text-stone-500">Crop1234!</span>
+      </p>
+    </section>
+
+    <!-- FARMER DASHBOARD VIEW -->
+    <section id="view-farmer" class="hidden px-4 pt-3">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h2 class="text-base font-extrabold text-stone-800">لوحة المزرعة</h2>
+          <p id="farmerDashSubtitle" class="text-[11px] text-stone-500">إدارة المحاصيل والكميات</p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button onclick="openMyFarmPage()" class="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-100 px-3 py-1.5 rounded-full">صفحتي</button>
+          <button onclick="logout()" class="text-xs font-semibold text-rose-600 bg-rose-50 px-3 py-1.5 rounded-full">تسجيل خروج</button>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="grid grid-cols-3 bg-stone-200/70 p-1 rounded-2xl mb-4">
+        <button id="fTabAdd" onclick="setFarmerTab('add')" class="py-2 rounded-xl text-xs font-bold bg-white text-stone-800 shadow-sm">إضافة محصول</button>
+        <button id="fTabCsv" onclick="setFarmerTab('csv')" class="py-2 rounded-xl text-xs font-semibold text-stone-500">رفع CSV</button>
+        <button id="fTabOrders" onclick="setFarmerTab('orders')" class="py-2 rounded-xl text-xs font-semibold text-stone-500">الطلبات</button>
+      </div>
+
+      <!-- Tab: Add Product -->
+      <div id="farmerAddBox" class="space-y-4">
+        <div class="bg-white rounded-3xl p-4 border border-stone-200/80 space-y-3 shadow-sm">
+          <input id="newTitle" type="text" placeholder="اسم المحصول (مثال: بندورة بلدية)" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          <div class="grid grid-cols-2 gap-2.5">
+            <select id="newCategory" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2.5 text-xs font-semibold text-stone-700 focus:outline-none focus:ring-2 focus:ring-emerald-200">
+              <option value="خضار">خضار</option>
+              <option value="فواكه">فواكه</option>
+              <option value="ورقيات">ورقيات</option>
+            </select>
+            <select id="newUnit" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2.5 text-xs font-semibold text-stone-700 focus:outline-none focus:ring-2 focus:ring-emerald-200">
+              <option value="كغ">كغ</option>
+              <option value="ضمة">ضمة</option>
+              <option value="صندوق">صندوق</option>
+              <option value="حبة">حبة</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <input id="newPrice" type="number" min="0.01" step="0.05" placeholder="السعر (د.أ)" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+            <input id="newQty" type="number" min="1" placeholder="الكمية المتوفرة" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] text-stone-500 mb-1">متوفر من</label>
+              <input id="newFrom" type="date" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+            </div>
+            <div>
+              <label class="block text-[10px] text-stone-500 mb-1">متوفر حتى</label>
+              <input id="newUntil" type="date" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+            </div>
+          </div>
+
+          <!-- Cloudinary Image Upload -->
+          <div>
+            <label class="flex items-center gap-3 border-2 border-dashed border-stone-200 rounded-2xl p-3 cursor-pointer hover:bg-stone-50 transition">
+              <div id="newImgPreviewWrap" class="w-12 h-12 rounded-xl bg-stone-100 flex items-center justify-center text-lg overflow-hidden shrink-0">
+                📷
+              </div>
+              <div class="flex-1 text-right">
+                <p id="newImgLabel" class="text-xs font-semibold text-stone-600">اضغط لرفع صورة المحصول</p>
+                <p id="newImgHint" class="text-[10px] text-stone-400">JPG, PNG, WEBP — عبر Cloudinary</p>
+              </div>
+              <input id="newImgFile" type="file" accept="image/*" class="hidden" onchange="handleProductImageSelect(event)" />
+            </label>
+          </div>
+
+          <button id="publishProductBtn" onclick="addProductFromFarmer()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-60">
+            نشر المحصول
+          </button>
+        </div>
+
+        <!-- Farmer's published products -->
+        <div>
+          <h3 class="text-xs font-bold text-stone-600 mb-2 px-1">محاصيلي المنشورة</h3>
+          <div id="farmerMyProducts" class="space-y-2.5"></div>
+        </div>
+      </div>
+
+      <!-- Tab: CSV Upload -->
+      <div id="farmerCsvBox" class="hidden space-y-3">
+        <div class="bg-white rounded-3xl p-4 border border-stone-200/80 text-center space-y-3 shadow-sm">
+          <p class="text-xs text-stone-600 leading-relaxed">ارفع ملف CSV بأعمدة بسيطة: اسم المحصول، التصنيف، الكمية، الوحدة، السعر، متوفر من، متوفر حتى</p>
+          <button onclick="downloadCsvTemplate()" class="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 px-4 py-2 rounded-full">
+            ⬇ تحميل نموذج جاهز (CSV)
+          </button>
+          <label class="block border-2 border-dashed border-stone-200 rounded-2xl p-5 cursor-pointer hover:bg-stone-50 transition">
+            <span class="text-xs font-semibold text-stone-500">اضغط لاختيار ملف CSV</span>
+            <input id="csvFileInput" type="file" accept=".csv,text/csv" class="hidden" onchange="handleCsvFile(event)" />
+          </label>
+        </div>
+
+        <!-- CSV Preview Box -->
+        <div id="csvPreviewCard" class="hidden bg-white rounded-3xl p-4 border border-stone-200/80 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <h4 class="text-xs font-extrabold text-stone-800">معاينة المحاصيل قبل الحفظ</h4>
+            <span id="csvCountBadge" class="text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-100"></span>
+          </div>
+          <div class="overflow-x-auto rounded-2xl border border-stone-100">
+            <table class="w-full text-[11px] text-right">
+              <thead class="bg-stone-50 text-stone-500">
+                <tr>
+                  <th class="px-2.5 py-2 font-semibold">المحصول</th>
+                  <th class="px-2 py-2 font-semibold">السعر</th>
+                  <th class="px-2 py-2 font-semibold">الكمية</th>
+                  <th class="px-2 py-2 font-semibold">حتى</th>
+                </tr>
+              </thead>
+              <tbody id="csvPreviewBody" class="divide-y divide-stone-100"></tbody>
+            </table>
+          </div>
+          <div class="flex gap-2">
+            <button id="saveCsvBtn" onclick="saveCsvProducts()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-2xl disabled:opacity-60">
+              حفظ في قاعدة البيانات
+            </button>
+            <button onclick="clearCsvPreview()" class="px-4 py-2.5 rounded-2xl bg-stone-100 text-stone-600 font-semibold text-xs">
+              إلغاء
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Incoming Orders -->
+      <div id="farmerOrdersBox" class="hidden space-y-3">
+        <div id="farmerOrdersList" class="space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- PRODUCT DETAIL SHEET (Clean details live here!) -->
+    <div id="productModal" onclick="if(event.target === this) closeProductModal()" class="hidden fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-end justify-center">
+      <div class="w-full max-w-[440px] bg-white rounded-t-[2rem] sheet-shadow overflow-hidden max-h-[90vh] overflow-y-auto animate-sheet">
+        <div class="relative">
+          <img id="mImg" src="" alt="" class="w-full h-56 object-cover bg-stone-100" />
+          <button onclick="closeProductModal()" class="absolute top-3 left-3 w-9 h-9 rounded-full bg-white/90 text-stone-700 flex items-center justify-center shadow-sm font-bold" aria-label="إغلاق">✕</button>
+        </div>
+        <div class="p-5 space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 id="mTitle" class="text-lg font-extrabold text-stone-800"></h3>
+              <button id="mFarmBtn" class="text-xs font-semibold text-emerald-700 mt-0.5 underline-offset-2 hover:underline"></button>
+            </div>
+            <div class="text-left">
+              <p id="mPrice" class="text-lg font-extrabold text-emerald-700"></p>
+              <p id="mUnit" class="text-[11px] text-stone-400"></p>
+            </div>
+          </div>
+
+          <!-- Organized Details Grid -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="bg-stone-50 rounded-2xl p-3 border border-stone-100">
+              <p class="text-[10px] text-stone-400">الكمية المتوفرة</p>
+              <p id="mQty" class="text-xs font-bold text-stone-800 mt-0.5"></p>
+            </div>
+            <div class="bg-stone-50 rounded-2xl p-3 border border-stone-100">
+              <p class="text-[10px] text-stone-400">فترة التوفر</p>
+              <p id="mDates" class="text-xs font-bold text-stone-800 mt-0.5"></p>
+            </div>
+          </div>
+
+          <!-- Direct Contact (Protected for guests) -->
+          <div class="flex gap-2">
+            <button id="mCallBtn" class="flex-1 py-2.5 rounded-2xl bg-stone-100 text-stone-700 text-xs font-bold">📞 اتصال</button>
+            <button id="mWaBtn" class="flex-1 py-2.5 rounded-2xl bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-100">💬 واتساب</button>
+          </div>
+
+          <button id="mAddBtn" class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm transition">
+            أضف إلى السلة
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- CART DRAWER -->
+    <div id="cartModal" onclick="if(event.target === this) closeCart()" class="hidden fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-end justify-center">
+      <div class="w-full max-w-[440px] bg-white rounded-t-[2rem] sheet-shadow p-5 max-h-[82vh] overflow-y-auto animate-sheet">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-base font-extrabold text-stone-800">سلة الطلبات</h3>
+          <button onclick="closeCart()" class="w-8 h-8 rounded-full bg-stone-100 text-stone-600 font-bold" aria-label="إغلاق">✕</button>
+        </div>
+        <div id="cartItems" class="space-y-3 mb-4"></div>
+        <div class="border-t border-stone-100 pt-3 flex items-center justify-between mb-4">
+          <span class="text-xs font-semibold text-stone-500">الإجمالي التقديري</span>
+          <span id="cartTotal" class="text-base font-extrabold text-emerald-700">0.00 د.أ</span>
+        </div>
+        <button id="submitOrderBtn" onclick="submitOrder()" class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm disabled:opacity-60">
+          إرسال الطلب للمزارعين
+        </button>
+      </div>
+    </div>
+
+    <!-- ORDER SUCCESS SHEET -->
+    <div id="orderSuccessModal" onclick="if(event.target === this) closeOrderSuccess()" class="hidden fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-end justify-center">
+      <div class="w-full max-w-[440px] bg-white rounded-t-[2rem] sheet-shadow p-5 max-h-[80vh] overflow-y-auto animate-sheet space-y-4">
+        <div class="text-center">
+          <div class="w-12 h-12 mx-auto rounded-full bg-emerald-50 border border-emerald-100 flex items-center justify-center text-xl mb-2">✓</div>
+          <h3 class="text-base font-extrabold text-stone-800">تم حفظ طلبك بنجاح</h3>
+          <p class="text-xs text-stone-500 mt-1">تم إرسال تفاصيل الطلب للمزرعة. يمكنك التواصل معهم مباشرة لإتمام الاتفاق.</p>
+        </div>
+        <div id="orderSuccessFarmers" class="space-y-2.5"></div>
+        <button onclick="closeOrderSuccess()" class="w-full py-3 rounded-2xl bg-emerald-600 text-white text-sm font-bold">
+          حسناً
+        </button>
+      </div>
+    </div>
+
+    <!-- EDIT PRODUCT SHEET -->
+    <div id="editProductModal" onclick="if(event.target === this) closeEditProductModal()" class="hidden fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-end justify-center">
+      <div class="w-full max-w-[440px] bg-white rounded-t-[2rem] sheet-shadow p-5 max-h-[90vh] overflow-y-auto animate-sheet space-y-3">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="text-base font-extrabold text-stone-800">تعديل المحصول</h3>
+          <button onclick="closeEditProductModal()" class="w-8 h-8 rounded-full bg-stone-100 text-stone-600 font-bold" aria-label="إغلاق">✕</button>
+        </div>
+
+        <input id="editTitle" type="text" placeholder="اسم المحصول" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <select id="editCategory" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2.5 text-xs font-semibold text-stone-700 focus:outline-none focus:ring-2 focus:ring-emerald-200">
+            <option value="خضار">خضار</option>
+            <option value="فواكه">فواكه</option>
+            <option value="ورقيات">ورقيات</option>
+          </select>
+          <select id="editUnit" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2.5 text-xs font-semibold text-stone-700 focus:outline-none focus:ring-2 focus:ring-emerald-200">
+            <option value="كغ">كغ</option>
+            <option value="ضمة">ضمة</option>
+            <option value="صندوق">صندوق</option>
+            <option value="حبة">حبة</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] text-stone-500 mb-1">السعر (د.أ)</label>
+            <input id="editPrice" type="number" min="0.01" step="0.05" placeholder="السعر (د.أ)" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+          <div>
+            <label class="block text-[10px] text-stone-500 mb-1">الكمية المتوفرة</label>
+            <input id="editQty" type="number" min="1" placeholder="الكمية المتوفرة" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] text-stone-500 mb-1">متوفر من</label>
+            <input id="editFrom" type="date" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+          <div>
+            <label class="block text-[10px] text-stone-500 mb-1">متوفر حتى</label>
+            <input id="editUntil" type="date" class="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-200" />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-3 border-2 border-dashed border-stone-200 rounded-2xl p-3 cursor-pointer hover:bg-stone-50 transition">
+          <div id="editImgPreviewWrap" class="w-12 h-12 rounded-xl bg-stone-100 flex items-center justify-center text-lg overflow-hidden shrink-0">
+            📷
+          </div>
+          <div class="flex-1 text-right min-w-0">
+            <p id="editImgLabel" class="text-xs font-semibold text-stone-600 truncate">استبدال الصورة (اختياري)</p>
+            <p id="editImgHint" class="text-[10px] text-stone-400 truncate">JPG, PNG, WEBP — عبر Cloudinary</p>
+          </div>
+          <input id="editImgFile" type="file" accept="image/*" class="hidden" onchange="handleEditProductImageSelect(event)" />
+        </label>
+
+        <div class="flex gap-2 pt-1">
+          <button id="saveEditProductBtn" onclick="saveEditedProduct()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-60">
+            حفظ التعديلات
+          </button>
+          <button type="button" onclick="closeEditProductModal()" class="px-5 py-3 rounded-2xl bg-stone-100 text-stone-600 font-semibold text-sm">
+            إلغاء
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- SOFT TOAST -->
+    <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[90%] px-4 py-2.5 rounded-full bg-stone-800 text-white text-xs font-semibold shadow-lg whitespace-nowrap animate-toast"></div>
+
+  </div>
+
+  <!-- Firebase Compat SDKs (work on HTTP and file://) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+
+  <script src="js/config.js"></script>
+  <script src="js/seed-data.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
