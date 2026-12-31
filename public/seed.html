@@ -13,7 +13,7 @@
   </style>
 </head>
 <body class="min-h-screen flex items-center justify-center p-4">
-  <div class="w-full max-w-[460px] bg-white rounded-3xl p-6 border border-stone-200/80 shadow-sm space-y-4">
+  <div class="w-full max-w-[520px] bg-white rounded-3xl p-6 border border-stone-200/80 shadow-sm space-y-4">
     <div class="flex items-center gap-3">
       <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center overflow-hidden shrink-0">
         <img src="assets/logo.png" alt="CropFlow" class="w-7 h-7 object-contain" />
@@ -24,25 +24,25 @@
       </div>
     </div>
 
-    <!-- Safe current farm seeder (no account deletion) -->
-    <div class="bg-emerald-50/70 rounded-2xl p-3.5 border border-emerald-100 space-y-2.5">
-      <div>
-        <h2 class="text-xs font-extrabold text-emerald-900">تعبئة مزرعتي الحالية (آمن — دون مسح الحساب)</h2>
-        <p id="currentUserLine" class="text-[11px] text-emerald-700/90 mt-0.5">جارٍ التحقق من الجلسة الحالية...</p>
-      </div>
-      <button id="seedMyFarmBtn" onclick="runSeedMyFarm()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-2xl shadow-sm transition disabled:opacity-50">
-        تعبئة المزرعة الحالية بـ 12 محصولاً متنوعاً
-      </button>
-    </div>
-
     <div class="bg-stone-50 rounded-2xl p-3.5 border border-stone-100 text-xs text-stone-600 space-y-1.5">
-      <p><strong class="text-stone-800">تهيئة السوق الكامل:</strong> 10 مزارع أردنية واقعية + حساب مشتري + 44 محصولاً ضمن آخر 72 ساعة (معرفات ثابتة بدون تكرار).</p>
-      <p><strong class="text-stone-800">الدخول التجريبي:</strong> <span dir="ltr">farmer@cropflow.demo</span> أو <span dir="ltr">0792345678</span> / <span dir="ltr">Crop1234!</span></p>
+      <p><strong class="text-stone-800">البيانات:</strong> 6 مزارع أردنية و90 عرضاً متنوعاً، ولكل عرض صورة مستقلة.</p>
+      <p>سيتم حذف عروض البذور القديمة فقط، مع الحفاظ على عروض المستخدمين. تبقى حسابات Firebase Auth القديمة كما هي؛ لا يمكن حذفها من صفحة المتصفح.</p>
+      <p><strong class="text-stone-800">كلمة مرور الحسابات التجريبية:</strong> <span dir="ltr">Crop1234!</span></p>
     </div>
 
-    <button id="seedBtn" onclick="runSeed()" class="w-full bg-white hover:bg-stone-50 text-stone-800 border border-stone-200 font-bold text-sm py-3 rounded-2xl shadow-sm transition">
-      تشغيل التهيئة الشاملة للسوق (10 مزارع / 44 محصولاً)
+    <button id="seedBtn" onclick="runSeed()" class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-50">
+      مسح البيانات التجريبية القديمة وإعادة التعبئة
     </button>
+
+    <div id="progressSection" class="hidden space-y-2" aria-live="polite">
+      <div class="flex items-center justify-between text-xs">
+        <span id="progressLabel" class="font-semibold text-stone-700">جارٍ التحضير...</span>
+        <span id="progressCount" class="font-bold text-emerald-700" dir="ltr">0 / 90</span>
+      </div>
+      <div class="h-2.5 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-label="تقدم تعبئة البيانات" aria-valuemin="0" aria-valuemax="90" aria-valuenow="0">
+        <div id="progressBar" class="h-full w-0 rounded-full bg-emerald-600 transition-all duration-300"></div>
+      </div>
+    </div>
 
     <div id="logBox" class="hidden bg-stone-900 text-emerald-100 rounded-2xl p-3.5 text-[11px] leading-6 font-mono whitespace-pre-wrap max-h-60 overflow-y-auto"></div>
 
@@ -62,27 +62,15 @@
   <script src="js/seed-data.js"></script>
   <script src="js/store.js"></script>
   <script>
-    let activeProfile = null;
     const isLive = window.CropFlowStore.isLiveFirebase();
     document.getElementById('modeBadge').textContent = isLive
       ? 'متصل بـ Firebase الحقيقي (Auth + Firestore)'
       : 'وضع التجربة المحلي (ضع مفاتيح Firebase في js/config.js لتهيئة السحابة)';
-
-    window.CropFlowStore.onAuthChange((profile) => {
-      activeProfile = profile;
-      const line = document.getElementById('currentUserLine');
-      const btn = document.getElementById('seedMyFarmBtn');
-      if (profile && profile.role === 'farmer') {
-        line.textContent = 'المزرعة المسجّلة: ' + (profile.farmName || profile.name) + ' (' + (profile.phone || profile.email || '') + ')';
-        btn.disabled = false;
-      } else if (profile) {
-        line.textContent = 'أنت مسجّل كحساب مشتري (' + (profile.name || '') + '). سجّل بحساب مزارع أولاً.';
-        btn.disabled = true;
-      } else {
-        line.textContent = 'لا يوجد مزارع مسجّل دخول حالياً — سجّل دخولك من الصفحة الرئيسية ثم عد هنا.';
-        btn.disabled = true;
-      }
-    });
+    const progressSection = document.getElementById('progressSection');
+    const progressLabel = document.getElementById('progressLabel');
+    const progressCount = document.getElementById('progressCount');
+    const progressBar = document.getElementById('progressBar');
+    const progressTrack = progressBar.parentElement;
 
     function appendLog(msg) {
       const box = document.getElementById('logBox');
@@ -91,34 +79,37 @@
       box.scrollTop = box.scrollHeight;
     }
 
-    async function runSeedMyFarm() {
-      const btn = document.getElementById('seedMyFarmBtn');
-      const box = document.getElementById('logBox');
-      box.textContent = '';
-      btn.disabled = true;
-      btn.textContent = 'جارٍ تعبئة المزرعة...';
-      try {
-        await window.CropFlowStore.seedCurrentFarmCrops(activeProfile, appendLog);
-        btn.textContent = 'تمت تعبئة مزرعتك بنجاح ✓';
-      } catch (err) {
-        appendLog('✗ خطأ: ' + (err.message || err));
-        btn.disabled = false;
-        btn.textContent = 'إعادة المحاولة';
-      }
+    function updateProgress(progress) {
+      const total = progress.total || 90;
+      const current = Math.min(progress.current || 0, total);
+      const percent = total ? Math.round((current / total) * 100) : 0;
+      const labels = {
+        clear: 'جارٍ مسح بيانات البذور القديمة...',
+        seed: 'جارٍ إضافة المحاصيل...',
+        complete: 'اكتملت إعادة التعبئة'
+      };
+      progressSection.classList.remove('hidden');
+      progressLabel.textContent = labels[progress.stage] || 'جارٍ التحضير...';
+      progressCount.textContent = `${current} / ${total}`;
+      progressBar.style.width = `${percent}%`;
+      progressTrack.setAttribute('aria-valuenow', String(current));
     }
 
     async function runSeed() {
+      if (!window.confirm('سيتم مسح عروض البذور التجريبية القديمة وإعادة إنشاء 6 مزارع و90 محصولاً. هل تريد المتابعة؟')) return;
       const btn = document.getElementById('seedBtn');
       const box = document.getElementById('logBox');
       box.textContent = '';
+      updateProgress({ stage: 'clear', current: 0, total: 90 });
       btn.disabled = true;
-      btn.textContent = 'جارٍ التهيئة...';
+      btn.textContent = 'جارٍ مسح البيانات وإعادة التعبئة...';
       try {
-        const res = await window.CropFlowStore.seedDemoData(appendLog);
+        const res = await window.CropFlowStore.seedDemoData(appendLog, updateProgress);
         appendLog('✓ اكتملت التهيئة (' + res.mode + ') — ' + res.farmsCount + ' مزارع، ' + res.productsCount + ' محصولاً.');
         btn.textContent = 'تمت التهيئة بنجاح ✓';
       } catch (err) {
         appendLog('✗ خطأ: ' + (err.message || err));
+        progressLabel.textContent = 'تعذرت إعادة التعبئة';
         btn.disabled = false;
         btn.textContent = 'إعادة المحاولة';
       }

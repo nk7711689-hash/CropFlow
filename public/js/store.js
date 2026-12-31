@@ -95,7 +95,7 @@
   function ensureLocalSeed() {
     const demo = window.CROPFLOW_DEMO;
     if (!readLS(LS_USERS, null)) {
-      const allUsers = [...(demo.farms || [demo.farmer]), demo.buyer];
+      const allUsers = (demo.farms || [demo.farmer]).filter(Boolean);
       writeLS(LS_USERS, allUsers);
     }
     if (!readLS(LS_PRODUCTS, null)) {
@@ -420,6 +420,7 @@
       price: Number(data.price),
       unit: data.unit || "كغ",
       qtyAvailable: Number(data.qtyAvailable),
+      description: String(data.description || "").trim(),
       availableFrom: data.availableFrom || createdAtIso.slice(0, 10),
       availableUntil: data.availableUntil || "",
       imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
@@ -818,145 +819,171 @@
   }
 
   /**
-   * Safe, idempotent seeding of 10 Jordanian farms, 1 demo buyer, 44 varied crops (48–72h window),
-   * and the marketAverages summary snapshot.
+   * Replace prior demo listings and farmer profiles with the current six-farm dataset.
+   * Only product documents owned by the demo seeder are removed; user listings are preserved.
    */
-  async function seedDemoData(logFn) {
+  async function seedDemoData(logFn, progressFn) {
     init();
     const log = typeof logFn === "function" ? logFn : console.log;
+    const reportProgress = typeof progressFn === "function" ? progressFn : () => {};
     const demo = window.CROPFLOW_DEMO;
     const farms = demo.farms || [demo.farmer];
+    const products = demo.products || [];
+
+    if (farms.length !== 6 || products.length !== 90 || products.length !== farms.length * 15) {
+      throw new Error("بيانات البذور غير مكتملة: يجب أن يحتوي كل مزارع على 15 محصولاً.");
+    }
+    if (farms.some((farm) => products.filter((product) => product.farmKey === farm.key).length !== 15)) {
+      throw new Error("بيانات البذور غير مكتملة: يجب أن يحتوي كل مزارع على 15 محصولاً.");
+    }
+    const imageUrls = products.map((product) => product.imageUrl);
+    if (imageUrls.some((url) => !url) || new Set(imageUrls).size !== imageUrls.length) {
+      throw new Error("روابط صور المحاصيل يجب أن تكون موجودة وفريدة لكل منتج.");
+    }
 
     if (!useFirebase) {
-      localStorage.removeItem(LS_USERS);
-      localStorage.removeItem(LS_PRODUCTS);
+      const legacyEmails = new Set((demo.legacySeedEmails || []).map((email) => String(email).toLowerCase()));
+      const existingUsers = readLS(LS_USERS, []);
+      const retainedUsers = existingUsers.filter((user) => {
+        const email = String(user && (user.authEmail || user.email) || "").toLowerCase();
+        return !legacyEmails.has(email);
+      });
+      writeLS(LS_USERS, [...retainedUsers, ...farms]);
+
+      const existingProducts = readLS(LS_PRODUCTS, []);
+      const retainedProducts = existingProducts.filter((product) =>
+        !/^(seed-prod-|seed-myfarm-|seed-cropflow-)/.test(String(product && product.id || ""))
+      );
+      const seededProducts = demo.buildLocalSeedProducts ? demo.buildLocalSeedProducts() : [];
+      writeLS(LS_PRODUCTS, [...retainedProducts, ...seededProducts]);
       localStorage.removeItem(LS_AVERAGES);
-      ensureLocalSeed();
-      const seededProds = readLS(LS_PRODUCTS, []);
-      log(`تمت تهيئة ${farms.length} مزارع أردنية وحساب مشتري و ${seededProds.length} محصولاً في الوضع المحلي (بدون تكرار).`);
+      const seededProds = seededProducts;
+      reportProgress({ current: seededProds.length, total: products.length, stage: "complete" });
+      log(`تمت تهيئة ${farms.length} مزارع أردنية و${seededProds.length} محصولاً في الوضع المحلي.`);
       return { mode: "local", farmsCount: farms.length, productsCount: seededProds.length };
     }
 
+    const legacyEmails = new Set(demo.legacySeedEmails || []);
+    const activeEmails = new Set(farms.map((farm) => String(farm.authEmail || farm.email || phoneToAuthEmail(farm.phone)).toLowerCase()));
     const nowMs = Date.now();
-    const todayMs = nowMs;
-    const farmProductsMap = {};
-    (demo.products || []).forEach((p) => {
-      if (!farmProductsMap[p.farmKey]) farmProductsMap[p.farmKey] = [];
-      farmProductsMap[p.farmKey].push(p);
-    });
-
+    const untilDate = new Date(nowMs + 18 * 86400000).toISOString().slice(0, 10);
     const seededDocs = [];
-    let lastFarmUid = null;
+    let deletedProductsCount = 0;
+    let progressCount = 0;
 
-    log(`1/3 تجهيز ${farms.length} مزارع أردنية ومحاصيلها (${demo.products.length} محصولاً)...`);
-    for (let i = 0; i < farms.length; i++) {
-      const f = farms[i];
-      const loginEmail = f.authEmail || f.email || phoneToAuthEmail(f.phone);
-      let uid;
+    function updateProgress(stage, current, total) {
+      reportProgress({ stage, current, total });
+    }
+
+    async function signIntoFarm(farm) {
+      const loginEmail = farm.authEmail || farm.email || phoneToAuthEmail(farm.phone);
       try {
-        const cred = await auth.createUserWithEmailAndPassword(loginEmail, f.password);
-        uid = cred.user.uid;
-      } catch (err) {
-        if (err && err.code === "auth/email-already-in-use") {
-          const cred = await auth.signInWithEmailAndPassword(loginEmail, f.password);
-          uid = cred.user.uid;
-        } else {
-          throw err;
-        }
+        const credential = await auth.createUserWithEmailAndPassword(loginEmail, farm.password);
+        return credential.user.uid;
+      } catch (error) {
+        if (!error || error.code !== "auth/email-already-in-use") throw error;
+        const credential = await auth.signInWithEmailAndPassword(loginEmail, farm.password);
+        return credential.user.uid;
       }
-      lastFarmUid = uid;
+    }
 
-      await db.collection("users").doc(uid).set(
-        {
-          uid,
-          name: f.name,
-          farmName: f.farmName,
-          email: f.email || "",
-          authEmail: loginEmail,
-          role: "farmer",
-          phone: normalizeJordanPhone(f.phone),
-          location: f.location,
-          farmImage: f.farmImage
-        },
-        { merge: true }
-      );
-
-      const farmItems = farmProductsMap[f.key] || [];
-      if (farmItems.length) {
+    async function deleteInChunks(documents) {
+      for (let start = 0; start < documents.length; start += 400) {
         const batch = db.batch();
-        farmItems.forEach((p) => {
-          const ref = db.collection("products").doc(p.id);
-          const createdAt = new Date(nowMs - p.hoursAgo * 3600 * 1000).toISOString();
-          const availableFrom = new Date(nowMs - Math.max(24, p.hoursAgo) * 3600 * 1000).toISOString().slice(0, 10);
-          const availableUntil = new Date(todayMs + 18 * 86400 * 1000).toISOString().slice(0, 10);
-          const doc = {
-            id: p.id,
-            title: p.title,
-            varietyKey: p.varietyKey,
-            categoryLabel: p.categoryLabel,
-            category: p.categoryLabel,
-            price: Number(p.price),
-            unit: p.unit,
-            qtyAvailable: Number(p.qtyAvailable),
-            availableFrom,
-            availableUntil,
-            imageUrl: p.imageUrl,
-            farmId: uid,
-            farmName: f.farmName,
-            createdAt
-          };
-          batch.set(ref, doc, { merge: true });
-          seededDocs.push(doc);
-        });
+        documents.slice(start, start + 400).forEach((document) => batch.delete(document.ref));
         await batch.commit();
       }
-      log(`  • ${f.farmName} (${f.location}) — ${farmItems.length} محاصيل`);
-
-      // Keep the last farmer signed in briefly to write marketAverages snapshot
-      if (i < farms.length - 1) {
-        await auth.signOut();
-      }
     }
 
-    if (window.CropFlowMarketAverages && lastFarmUid) {
-      log("2/3 حساب وحفظ متوسط أسعار السوق (آخر 72 ساعة) في marketAverages...");
+    const firstFarmUid = await signIntoFarm(farms[0]);
+    log("1/3 مسح عروض البذور القديمة وسجلات المزارع التجريبية...");
+    updateProgress("clear", 0, products.length);
+
+    const oldProducts = await db.collection("products").get();
+    const seedProducts = oldProducts.docs.filter((document) =>
+      /^(seed-prod-|seed-myfarm-|seed-cropflow-)/.test(document.id)
+    );
+    await deleteInChunks(seedProducts);
+    deletedProductsCount = seedProducts.length;
+    log(`  • حُذفت ${deletedProductsCount} عروض تجريبية قديمة.`);
+
+    const userSnapshot = await db.collection("users").get();
+    const oldSeedProfiles = userSnapshot.docs.filter((document) => {
+      const data = document.data();
+      const email = String(data.authEmail || data.email || "").toLowerCase();
+      return legacyEmails.has(email) && !activeEmails.has(email);
+    });
+    await deleteInChunks(oldSeedProfiles);
+
+    const averageSnapshot = await db.collection("marketAverages").get();
+    await deleteInChunks(averageSnapshot.docs);
+
+    for (let farmIndex = 0; farmIndex < farms.length; farmIndex++) {
+      const farm = farms[farmIndex];
+      const loginEmail = farm.authEmail || farm.email || phoneToAuthEmail(farm.phone);
+      const uid = farmIndex === 0 ? firstFarmUid : await signIntoFarm(farm);
+
+      const profile = {
+        uid,
+        name: farm.name,
+        farmName: farm.farmName,
+        email: farm.email || "",
+        authEmail: loginEmail,
+        role: "farmer",
+        phone: normalizeJordanPhone(farm.phone),
+        location: farm.location,
+        farmImage: farm.farmImage
+      };
+      await db.collection("users").doc(uid).set(profile);
+
+      const farmProducts = products.filter((product) => product.farmKey === farm.key);
+      const batch = db.batch();
+      farmProducts.forEach((product) => {
+        const createdAt = new Date(nowMs - product.hoursAgo * 3600000).toISOString();
+        const availableFrom = new Date(nowMs - Math.max(24, product.hoursAgo) * 3600000).toISOString().slice(0, 10);
+        const record = {
+          id: product.id,
+          title: product.title,
+          varietyKey: product.varietyKey,
+          categoryLabel: product.categoryLabel,
+          category: product.categoryLabel,
+          price: Number(product.price),
+          unit: product.unit,
+          qtyAvailable: Number(product.qtyAvailable),
+          description: product.description,
+          availableFrom,
+          availableUntil: untilDate,
+          imageUrl: product.imageUrl,
+          farmId: uid,
+          farmName: farm.farmName,
+          createdAt
+        };
+        batch.set(db.collection("products").doc(product.id), record);
+        seededDocs.push(record);
+      });
+      await batch.commit();
+      await auth.signOut();
+
+      progressCount += farmProducts.length;
+      updateProgress("seed", progressCount, products.length);
+      log(`  • ${farm.farmName} — ${farmProducts.length} محصولاً (${progressCount}/${products.length}).`);
+    }
+
+    if (window.CropFlowMarketAverages) {
+      log("2/3 تحديث متوسطات أسعار السوق...");
       const averages = window.CropFlowMarketAverages.compute(seededDocs, 72);
       await saveMarketAverages(averages);
-      log(`  • تم تحديث متوسطات ${averages.length} صنفاً.`);
+      log(`  • حُدّثت متوسطات ${averages.length} صنفاً.`);
     }
 
-    await auth.signOut();
-
-    log("3/3 تجهيز حساب المشتري التجريبي...");
-    const b = demo.buyer;
-    const buyerLoginEmail = b.authEmail || b.email;
-    let buyerUid;
-    try {
-      const cred = await auth.createUserWithEmailAndPassword(buyerLoginEmail, b.password);
-      buyerUid = cred.user.uid;
-    } catch (err) {
-      if (err && err.code === "auth/email-already-in-use") {
-        const cred = await auth.signInWithEmailAndPassword(buyerLoginEmail, b.password);
-        buyerUid = cred.user.uid;
-      } else {
-        throw err;
-      }
-    }
-    await db.collection("users").doc(buyerUid).set(
-      {
-        uid: buyerUid,
-        name: b.name,
-        email: b.email || "",
-        authEmail: buyerLoginEmail,
-        role: "buyer",
-        phone: normalizeJordanPhone(b.phone)
-      },
-      { merge: true }
-    );
-    await auth.signOut();
-    log("اكتملت التهيئة بنجاح دون تكرار!");
-
-    return { mode: "firebase", farmsCount: farms.length, productsCount: seededDocs.length, buyerUid };
+    updateProgress("complete", products.length, products.length);
+    log(`3/3 اكتملت التعبئة: ${farms.length} مزارع و${seededDocs.length} محصولاً.`);
+    return {
+      mode: "firebase",
+      farmsCount: farms.length,
+      productsCount: seededDocs.length,
+      deletedProductsCount
+    };
   }
 
   window.CropFlowStore = {
