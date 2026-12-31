@@ -9,16 +9,16 @@
  */
 window.CROPFLOW_CONFIG = {
   firebase: {
-    apiKey: "YOUR_FIREBASE_API_KEY",
-    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-    projectId: "YOUR_PROJECT_ID",
-    storageBucket: "YOUR_PROJECT_ID.appspot.com",
-    messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-    appId: "YOUR_APP_ID"
+    apiKey: "AIzaSyCvpxqzpt_vvZH5aqZnSwdLLZdozdabHl4",
+    authDomain: "cropflow-jo-eda00.firebaseapp.com",
+    projectId: "cropflow-jo-eda00",
+    storageBucket: "cropflow-jo-eda00.firebasestorage.app",
+    messagingSenderId: "784289567717",
+    appId: "1:784289567717:web:7362a19e0d1fb46e0ad50c"
   },
   cloudinary: {
-    cloudName: "YOUR_CLOUDINARY_CLOUD_NAME",
-    uploadPreset: "YOUR_UNSIGNED_UPLOAD_PRESET",
+    cloudName: "pmctflim",
+    uploadPreset: "cropflow_unsigned_preset",
     folder: "cropflow/products"
   }
 };
