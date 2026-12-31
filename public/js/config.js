@@ -9,7 +9,7 @@
  */
 window.CROPFLOW_CONFIG = {
   firebase: {
-    apiKey: "AIzaSyCvpxqzpt_vvZH5aqZnSwdLLZdozdabHl4",
+    apiKey: "AIzaSyCvpxgzpt_vvZH5aqZnSwdlLZdozdabHl4",
     authDomain: "cropflow-jo-eda00.firebaseapp.com",
     projectId: "cropflow-jo-eda00",
     storageBucket: "cropflow-jo-eda00.firebasestorage.app",
