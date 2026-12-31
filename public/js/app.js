@@ -1,8 +1,10 @@
 /**
  * CropFlow — Soft Modern RTL App Controller
  */
-const categories = ["الكل", "خضار", "فواكه", "ورقيات"];
+const categories = ["الكل", "خضار", "فواكه", "ورقيات", "أعشاب"];
 let activeCat = "الكل";
+let activeMarketCat = "الكل";
+let marketWindowHours = 72;
 let currentUser = null;
 let pendingAction = null;
 let lastView = "home";
@@ -16,6 +18,12 @@ let cart = [];
 let selectedProductImageUrl = "";
 let parsedCsvRows = [];
 let toastTimer = null;
+
+// Variety dropdown state for 'new' and 'edit' forms
+const varietyState = {
+  new: { key: "", label: "", categoryLabel: "خضار", isOther: false },
+  edit: { key: "", label: "", categoryLabel: "خضار", isOther: false }
+};
 
 function escapeHtml(str) {
   return String(str == null ? "" : str)
@@ -77,6 +85,15 @@ function showToast(msg, duration = 2600) {
   }, duration);
 }
 
+let selectedHomeVarietyKey = "";
+let currentDetailVarietyKey = "";
+let pendingAvatarUrl = "";
+
+function getUserAvatarUrl(u) {
+  if (!u) return "";
+  return safeUrl(u.avatarUrl || u.farmImage, "");
+}
+
 function getFarmInfo(farmId, fallbackName) {
   const f = farmsMap[farmId];
   if (f) {
@@ -85,7 +102,7 @@ function getFarmInfo(farmId, fallbackName) {
       name: f.farmName || f.name || fallbackName || "مزرعة",
       location: f.location || "الأردن",
       phone: f.phone || "",
-      img: safeUrl(f.farmImage, window.CROPFLOW_DEMO.defaultFarmImage)
+      img: safeUrl(f.avatarUrl || f.farmImage, window.CROPFLOW_DEMO.defaultFarmImage)
     };
   }
   return {
@@ -122,26 +139,43 @@ function selectCategory(cat) {
   renderProducts();
 }
 
+function onHomeSearchInput() {
+  selectedHomeVarietyKey = "";
+  renderProducts();
+}
+
+function clearHomeVarietyFilter() {
+  selectedHomeVarietyKey = "";
+  document.getElementById("searchInput").value = "";
+  renderProducts();
+}
+
 function createCardHTML(p) {
   const farm = getFarmInfo(p.farmId, p.farmName);
   const img = safeUrl(p.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
   const price = Number(p.price || 0).toFixed(2);
   const untilLabel = formatShortDate(p.availableUntil);
   const safeId = escapeHtml(p.id);
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  const cur = isEn ? "JOD" : "د.أ";
+  const untilPrefix = isEn ? "Until" : "حتى";
 
   return `
     <div onclick="openProduct('${safeId}')" class="bg-white rounded-3xl overflow-hidden border border-stone-200/70 shadow-sm cursor-pointer hover:shadow-md transition">
       <div class="relative aspect-square bg-stone-100">
         <img src="${img}" alt="${escapeHtml(p.title)}" loading="lazy" class="w-full h-full object-cover" />
         <span class="absolute bottom-2 right-2 bg-white/90 backdrop-blur-sm text-[10px] font-bold text-stone-700 px-2 py-0.5 rounded-full">
-          حتى ${escapeHtml(untilLabel)}
+          ${untilPrefix} ${escapeHtml(untilLabel)}
         </span>
       </div>
       <div class="p-2.5">
         <h4 class="text-xs font-bold text-stone-800 truncate">${escapeHtml(p.title)}</h4>
-        <p class="text-[10px] text-stone-400 truncate mt-0.5">${escapeHtml(farm.name)}</p>
+        <div class="flex items-center gap-1.5 mt-0.5 min-w-0">
+          <img src="${safeUrl(farm.img, window.CROPFLOW_DEMO.defaultFarmImage)}" alt="" class="w-4 h-4 rounded-full object-cover border border-stone-100 shrink-0" />
+          <p class="text-[10px] text-stone-400 truncate">${escapeHtml(farm.name)}</p>
+        </div>
         <div class="flex items-center justify-between mt-2">
-          <span class="text-xs font-extrabold text-emerald-700">${price} د.أ <span class="text-[10px] font-normal text-stone-400">/ ${escapeHtml(p.unit || "كغ")}</span></span>
+          <span class="text-xs font-extrabold text-emerald-700">${price} ${cur} <span class="text-[10px] font-normal text-stone-400">/ ${escapeHtml(p.unit || "كغ")}</span></span>
           <button onclick="event.stopPropagation(); addToCart('${safeId}')" class="w-7 h-7 rounded-full bg-emerald-50 text-emerald-700 font-bold text-sm flex items-center justify-center border border-emerald-100 hover:bg-emerald-100 transition" aria-label="إضافة للسلة">+</button>
         </div>
       </div>
@@ -151,25 +185,71 @@ function createCardHTML(p) {
 
 function renderProducts() {
   const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+  const normQ = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.normalizeArabic(q) : q;
   const filtered = products.filter((p) => {
     const farm = getFarmInfo(p.farmId, p.farmName);
-    const matchCat = activeCat === "الكل" || p.category === activeCat;
+    const catVal = p.categoryLabel || p.category || "";
+    const matchCat = activeCat === "الكل" || catVal === activeCat;
+
+    if (selectedHomeVarietyKey) {
+      const pKey =
+        p.varietyKey ||
+        (window.CROPFLOW_VARIETIES && window.CROPFLOW_VARIETIES.guessVarietyFromTitle(p.title)?.key) ||
+        "";
+      return matchCat && pKey === selectedHomeVarietyKey;
+    }
+
+    const titleNorm = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.normalizeArabic(p.title) : String(p.title || "").toLowerCase();
+    const varietyMeta = p.varietyKey && window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.findVarietyByKey(p.varietyKey) : null;
+    const enMatch = varietyMeta ? String(varietyMeta.labelEn || "").toLowerCase().includes(q) : false;
+    const farmMatch = window.CROPFLOW_VARIETIES
+      ? window.CROPFLOW_VARIETIES.normalizeArabic(farm.name).includes(normQ) || window.CROPFLOW_VARIETIES.normalizeArabic(farm.location).includes(normQ)
+      : String(farm.name || "").toLowerCase().includes(q);
     const matchQ =
       !q ||
-      String(p.title || "").toLowerCase().includes(q) ||
-      String(farm.name || "").toLowerCase().includes(q) ||
-      String(farm.location || "").toLowerCase().includes(q);
+      titleNorm.includes(normQ) ||
+      String(p.varietyKey || "").toLowerCase().includes(q) ||
+      enMatch ||
+      farmMatch;
     return matchCat && matchQ;
   });
 
   const avgBanner = document.getElementById("avgBanner");
-  if (filtered.length > 0 && (activeCat !== "الكل" || q)) {
+  const avgSub = document.getElementById("avgSubText");
+  const clearBtn = document.getElementById("clearHomeVarietyBtn");
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  const cur = isEn ? "JOD" : "د.أ";
+
+  if (filtered.length > 0 && (activeCat !== "الكل" || q || selectedHomeVarietyKey)) {
     const avg = filtered.reduce((s, x) => s + Number(x.price || 0), 0) / filtered.length;
-    const label = activeCat !== "الكل" ? activeCat : q;
-    document.getElementById("avgText").textContent = `متوسط السعر (${label}): ${avg.toFixed(2)} د.أ`;
+    const distinctFarms = new Set(filtered.map((x) => x.farmId).filter(Boolean)).size;
+    const selMeta = selectedHomeVarietyKey && window.CROPFLOW_VARIETIES
+      ? window.CROPFLOW_VARIETIES.findVarietyByKey(selectedHomeVarietyKey)
+      : null;
+    const label = selMeta
+      ? (isEn ? selMeta.labelEn : selMeta.labelAr)
+      : (activeCat !== "الكل" && !q ? activeCat : q);
+
+    document.getElementById("avgText").textContent = isEn
+      ? `Avg Price (${label}): ${avg.toFixed(2)} ${cur}`
+      : `متوسط السعر (${label}): ${avg.toFixed(2)} ${cur}`;
+
+    if (q || selectedHomeVarietyKey) {
+      avgSub.textContent = isEn
+        ? `${filtered.length} offers • ${distinctFarms} farms`
+        : `${filtered.length} عرض • ${distinctFarms} مزارع`;
+      avgSub.classList.remove("hidden");
+    } else {
+      avgSub.classList.add("hidden");
+    }
+
+    if (selectedHomeVarietyKey || q) clearBtn.classList.remove("hidden");
+    else clearBtn.classList.add("hidden");
+
     avgBanner.classList.remove("hidden");
   } else {
     avgBanner.classList.add("hidden");
+    clearBtn.classList.add("hidden");
   }
 
   const grid = document.getElementById("productGrid");
@@ -257,7 +337,7 @@ function renderFarmHeader(farm, revealPhone) {
     `;
 
   document.getElementById("farmHeader").innerHTML = `
-    <img src="${safeUrl(farm.img, window.CROPFLOW_DEMO.defaultFarmImage)}" alt="${escapeHtml(farm.name)}" class="w-16 h-16 rounded-2xl object-cover border border-stone-100 shrink-0" />
+    <img src="${safeUrl(farm.img, window.CROPFLOW_DEMO.defaultFarmImage)}" alt="${escapeHtml(farm.name)}" class="w-16 h-16 rounded-full object-cover border-2 border-emerald-100 shrink-0" />
     <div class="flex-1 min-w-0">
       <h2 class="text-sm font-extrabold text-stone-800 truncate">${escapeHtml(farm.name)}</h2>
       <p class="text-[11px] text-stone-500 mt-0.5 truncate">📍 ${escapeHtml(farm.location)}</p>
@@ -478,21 +558,36 @@ function closeOrderSuccess() {
 function syncUserUI() {
   const userBtn = document.getElementById("userBtn");
   const farmerDashBtn = document.getElementById("farmerDashBtn");
+  const dashAvatar = document.getElementById("farmerDashAvatar");
 
   if (!currentUser) {
-    userBtn.textContent = "👤";
+    userBtn.innerHTML = "👤";
     farmerDashBtn.classList.add("hidden");
-  } else if (currentUser.role === "farmer") {
-    userBtn.textContent = "🌾";
+    if (dashAvatar) dashAvatar.innerHTML = "🌾";
+    return;
+  }
+
+  const avatar = getUserAvatarUrl(currentUser);
+  if (avatar) {
+    userBtn.innerHTML = `<img src="${avatar}" alt="" class="w-full h-full object-cover rounded-full" />`;
+  } else {
+    userBtn.textContent = currentUser.role === "farmer" ? "🌾" : "✓";
+  }
+
+  if (currentUser.role === "farmer") {
     farmerDashBtn.classList.remove("hidden");
+    if (dashAvatar) {
+      dashAvatar.innerHTML = avatar
+        ? `<img src="${avatar}" alt="" class="w-full h-full object-cover rounded-full" />`
+        : "🌾";
+    }
     const sub = document.getElementById("farmerDashSubtitle");
     if (sub) {
       sub.textContent = currentUser.farmName
-        ? `${currentUser.farmName} • ${currentUser.location || ""}`
-        : "إدارة المحاصيل والكميات";
+        ? `${currentUser.farmName}${currentUser.location ? " • " + currentUser.location : ""}`
+        : (window.CropFlowI18n ? window.CropFlowI18n.t("farmerDashSubDefault") : "إدارة المحاصيل والكميات");
     }
   } else {
-    userBtn.textContent = "✓";
     farmerDashBtn.classList.add("hidden");
   }
 }
@@ -500,10 +595,250 @@ function syncUserUI() {
 function handleUserBtn() {
   if (!currentUser) navigate("auth");
   else if (currentUser.role === "farmer") navigate("farmer");
-  else {
-    if (confirm(`مسجل دخول باسم: ${currentUser.name || currentUser.email}\nهل تريد تسجيل الخروج؟`)) {
-      logout();
+  else openSettingsModal();
+}
+
+function syncLangButtons() {
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  const btnAr = document.getElementById("langBtnAr");
+  const btnEn = document.getElementById("langBtnEn");
+  if (btnAr) {
+    btnAr.className = !isEn
+      ? "px-3 py-1 rounded-lg text-xs font-bold bg-white text-stone-800 shadow-sm transition"
+      : "px-3 py-1 rounded-lg text-xs font-semibold text-stone-500 transition";
+  }
+  if (btnEn) {
+    btnEn.className = isEn
+      ? "px-3 py-1 rounded-lg text-xs font-bold bg-white text-stone-800 shadow-sm transition"
+      : "px-3 py-1 rounded-lg text-xs font-semibold text-stone-500 transition";
+  }
+}
+
+function setAppLanguage(lang) {
+  if (!window.CropFlowI18n) return;
+  window.CropFlowI18n.setLang(lang);
+  syncLangButtons();
+  renderCategories();
+  renderProducts();
+  renderMarketCategories();
+  renderMarketAverages();
+  syncUserUI();
+  if (currentDetailVarietyKey) renderVarietyDetail(currentDetailVarietyKey);
+  if (currentUser && currentUser.role === "farmer") {
+    renderFarmerMyProducts();
+  }
+}
+
+function toggleAppLanguage() {
+  const next = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en" ? "ar" : "en";
+  setAppLanguage(next);
+}
+
+/* ---------- Settings Modal (Profile, Avatar, Password, Seed, Logout) ---------- */
+function showInlineMsg(id, msg, isError) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = msg;
+  el.className = isError
+    ? "px-3 py-2 rounded-xl text-xs font-medium bg-rose-50 text-rose-700 border border-rose-100"
+    : "px-3 py-2 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-100";
+  el.classList.remove("hidden");
+}
+
+function setAvatarPreviewEl(url, fallbackEmoji) {
+  const wrap = document.getElementById("setAvatarPreview");
+  if (!wrap) return;
+  const clean = safeUrl(url, "");
+  wrap.innerHTML = clean
+    ? `<img src="${clean}" alt="avatar" class="w-full h-full object-cover" />`
+    : (fallbackEmoji || "👤");
+}
+
+function openSettingsModal(ev) {
+  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+  syncLangButtons();
+
+  const authOnly = document.getElementById("settingsAuthOnly");
+  const guestPrompt = document.getElementById("settingsGuestPrompt");
+
+  if (!currentUser) {
+    if (authOnly) authOnly.classList.add("hidden");
+    if (guestPrompt) guestPrompt.classList.remove("hidden");
+    document.getElementById("settingsModal").classList.remove("hidden");
+    return;
+  }
+
+  if (authOnly) authOnly.classList.remove("hidden");
+  if (guestPrompt) guestPrompt.classList.add("hidden");
+
+  const isFarmer = currentUser.role === "farmer";
+  pendingAvatarUrl = currentUser.avatarUrl || (isFarmer ? currentUser.farmImage || "" : "");
+
+  document.getElementById("setName").value = currentUser.name || "";
+  document.getElementById("setFarmName").value = currentUser.farmName || "";
+  document.getElementById("setLocation").value = currentUser.location || "";
+  document.getElementById("setPhone").value = currentUser.phone || "";
+  document.getElementById("setEmail").value = currentUser.email || "";
+  document.getElementById("setAvatarUrl").value = pendingAvatarUrl && !pendingAvatarUrl.startsWith("data:") ? pendingAvatarUrl : "";
+  document.getElementById("setAvatarFile").value = "";
+  document.getElementById("setCurrentPass").value = "";
+  document.getElementById("setNewPass").value = "";
+  document.getElementById("setConfirmPass").value = "";
+
+  setAvatarPreviewEl(pendingAvatarUrl, isFarmer ? "🌾" : "👤");
+  document.getElementById("setFarmerExtra").classList.toggle("hidden", !isFarmer);
+  document.getElementById("setFarmerQuickLinks").classList.toggle("hidden", !isFarmer);
+  showInlineMsg("setProfileMsg", "");
+  showInlineMsg("setPassMsg", "");
+
+  document.getElementById("settingsModal").classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+  document.getElementById("settingsModal").classList.add("hidden");
+}
+
+function previewAvatarUrlInput() {
+  const url = document.getElementById("setAvatarUrl").value.trim();
+  pendingAvatarUrl = url;
+  setAvatarPreviewEl(url, currentUser && currentUser.role === "farmer" ? "🌾" : "👤");
+}
+
+async function handleAvatarFileSelect(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const label = document.getElementById("setAvatarUploadText");
+  const saveBtn = document.getElementById("saveProfileBtn");
+  label.textContent = "جارٍ الرفع...";
+  saveBtn.disabled = true;
+
+  try {
+    const url = await window.CropFlowStore.uploadImageToCloudinary(file);
+    pendingAvatarUrl = url;
+    if (!url.startsWith("data:")) {
+      document.getElementById("setAvatarUrl").value = url;
     }
+    setAvatarPreviewEl(url, currentUser && currentUser.role === "farmer" ? "🌾" : "👤");
+    showInlineMsg("setProfileMsg", "تم تجهيز الصورة — اضغط «حفظ البيانات» لتثبيتها.", false);
+  } catch (err) {
+    showInlineMsg("setProfileMsg", err.message || "فشل رفع الصورة", true);
+  } finally {
+    label.textContent = window.CropFlowI18n ? window.CropFlowI18n.t("avatarUploadBtn") : "رفع صورة";
+    saveBtn.disabled = false;
+  }
+}
+
+async function saveAccountSettings() {
+  if (!currentUser) return;
+  showInlineMsg("setProfileMsg", "");
+
+  const name = document.getElementById("setName").value.trim();
+  const farmName = document.getElementById("setFarmName").value.trim();
+  const location = document.getElementById("setLocation").value.trim();
+  const phone = document.getElementById("setPhone").value.trim();
+  const email = document.getElementById("setEmail").value.trim();
+  const urlInput = document.getElementById("setAvatarUrl").value.trim();
+  const finalAvatar = urlInput || pendingAvatarUrl || "";
+
+  if (!name && !(currentUser.role === "farmer" && farmName)) {
+    return showInlineMsg("setProfileMsg", "يرجى إدخال الاسم.", true);
+  }
+
+  const btn = document.getElementById("saveProfileBtn");
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = "جارٍ الحفظ...";
+
+  try {
+    const updated = await window.CropFlowStore.updateUserProfile(currentUser.uid, {
+      role: currentUser.role,
+      name: name || farmName,
+      farmName,
+      location,
+      phone,
+      email,
+      avatarUrl: finalAvatar
+    });
+
+    currentUser = { ...currentUser, ...updated };
+    if (currentUser.role === "farmer") {
+      farmsMap[currentUser.uid] = currentUser;
+      // Reflect updated farmName on currently loaded product cards
+      products = products.map((p) =>
+        p.farmId === currentUser.uid ? { ...p, farmName: currentUser.farmName || currentUser.name } : p
+      );
+    }
+    syncUserUI();
+    renderProducts();
+    renderMarketAverages();
+    if (currentDetailVarietyKey) renderVarietyDetail(currentDetailVarietyKey);
+    showInlineMsg("setProfileMsg", "تم حفظ بيانات الحساب بنجاح ✓", false);
+    showToast("تم حفظ بيانات الحساب");
+  } catch (err) {
+    showInlineMsg("setProfileMsg", err && err.message ? err.message : "تعذر حفظ البيانات.", true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function submitChangePassword() {
+  if (!currentUser) return;
+  showInlineMsg("setPassMsg", "");
+
+  const currentPass = document.getElementById("setCurrentPass").value;
+  const newPass = document.getElementById("setNewPass").value;
+  const confirmPass = document.getElementById("setConfirmPass").value;
+
+  if (!currentPass) return showInlineMsg("setPassMsg", "أدخل كلمة المرور الحالية.", true);
+  if (!newPass || newPass.length < 6) return showInlineMsg("setPassMsg", "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.", true);
+  if (newPass !== confirmPass) return showInlineMsg("setPassMsg", "كلمتا المرور غير متطابقتين.", true);
+
+  const btn = document.getElementById("changePassBtn");
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = "جارٍ التحديث...";
+
+  try {
+    await window.CropFlowStore.changePassword(currentPass, newPass);
+    document.getElementById("setCurrentPass").value = "";
+    document.getElementById("setNewPass").value = "";
+    document.getElementById("setConfirmPass").value = "";
+    showInlineMsg("setPassMsg", "تم تحديث كلمة المرور بنجاح ✓", false);
+    showToast("تم تغيير كلمة المرور");
+  } catch (err) {
+    showInlineMsg("setPassMsg", err && err.message ? err.message : "تعذر تغيير كلمة المرور.", true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function runSeedCurrentFarmFromSettings() {
+  if (!currentUser || currentUser.role !== "farmer") return;
+  if (!confirm(`هل تريد إضافة/تحديث 12 محصولاً تجريبياً ضمن «${currentUser.farmName || currentUser.name}» دون حذف أي حساب؟`)) {
+    return;
+  }
+  const btn = document.getElementById("seedMyFarmSettingsBtn");
+  btn.disabled = true;
+  const prevText = btn.textContent;
+  btn.textContent = "جارٍ تعبئة المحاصيل...";
+  try {
+    await window.CropFlowStore.seedCurrentFarmCrops(currentUser);
+    await loadMarketplaceData();
+    showToast("تمت تعبئة مزرعتك بـ 12 محصولاً متنوعاً ✓");
+    closeSettingsModal();
+    navigate("farmer");
+  } catch (err) {
+    showToast(err && err.message ? err.message : "تعذر تعبئة المحاصيل");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
   }
 }
 
@@ -541,7 +876,15 @@ function setAuthTab(mode) {
     isSignup ? "font-bold bg-white text-stone-800 shadow-sm" : "font-semibold text-stone-500"
   }`;
   document.getElementById("nameField").classList.toggle("hidden", !isSignup);
+  document.getElementById("loginIdentifierField").classList.toggle("hidden", isSignup);
+  document.getElementById("signupPhoneField").classList.toggle("hidden", !isSignup);
+  document.getElementById("signupEmailField").classList.toggle("hidden", !isSignup);
   document.getElementById("farmerToggleWrap").classList.toggle("hidden", !isSignup);
+
+  // Prevent hidden inputs from blocking browser form validation
+  document.getElementById("authEmail").required = !isSignup;
+  document.getElementById("signupPhone").required = isSignup;
+
   toggleFarmerFields();
   document.getElementById("authSubmitBtn").textContent = isSignup
     ? "إنشاء حساب ومتابعة"
@@ -552,14 +895,16 @@ function toggleFarmerFields() {
   const isSignup = authMode === "signup";
   const isFarmer = isSignup && document.getElementById("isFarmerCheck").checked;
   document.getElementById("farmerFields").classList.toggle("hidden", !isFarmer);
-  document.getElementById("buyerPhoneField").classList.toggle("hidden", !isSignup || isFarmer);
+  const phoneLabel = document.getElementById("signupPhoneLabel");
+  if (phoneLabel) {
+    phoneLabel.textContent = isFarmer ? "رقم الهاتف / واتساب المزرعة *" : "رقم الهاتف الأردني *";
+  }
 }
 
 async function submitAuth(e) {
   e.preventDefault();
   showAuthError("");
 
-  const email = document.getElementById("authEmail").value.trim();
   const password = document.getElementById("authPassword").value;
   const btn = document.getElementById("authSubmitBtn");
 
@@ -570,37 +915,39 @@ async function submitAuth(e) {
   try {
     let profile;
     if (authMode === "login") {
-      profile = await window.CropFlowStore.signIn(email, password);
+      const identifier = document.getElementById("authEmail").value.trim();
+      profile = await window.CropFlowStore.signIn(identifier, password);
     } else {
       const isFarmer = document.getElementById("isFarmerCheck").checked;
       const name = document.getElementById("signupName").value.trim();
+      const phone = document.getElementById("signupPhone").value.trim();
+      const email = document.getElementById("signupEmail").value.trim();
+
+      if (!phone) throw new Error("يرجى إدخال رقم الهاتف الأردني.");
 
       if (isFarmer) {
         const farmName = document.getElementById("signupFarmName").value.trim();
         const location = document.getElementById("signupFarmLoc").value.trim();
-        const phone = document.getElementById("signupFarmPhone").value.trim();
-        if (!farmName || !location || !phone) {
-          throw new Error("يرجى تعبئة اسم المزرعة والمنطقة ورقم الهاتف.");
+        if (!farmName || !location) {
+          throw new Error("يرجى تعبئة اسم المزرعة والمنطقة.");
         }
         profile = await window.CropFlowStore.signUp({
+          phone,
           email,
           password,
           name: name || farmName,
           role: "farmer",
           farmName,
-          location,
-          phone
+          location
         });
       } else {
-        const phone = document.getElementById("signupBuyerPhone").value.trim();
         if (!name) throw new Error("يرجى إدخال الاسم الكامل.");
-        if (!phone) throw new Error("يرجى إدخال رقم الهاتف للتواصل مع المزارعين.");
         profile = await window.CropFlowStore.signUp({
+          phone,
           email,
           password,
           name,
-          role: "buyer",
-          phone
+          role: "buyer"
         });
       }
     }
@@ -681,6 +1028,164 @@ function renderFarmerMyProducts() {
     .join("");
 }
 
+/* ---------- Searchable Variety Dropdown (shared for 'new' and 'edit') ---------- */
+function toggleVarietyDropdown(prefix) {
+  const menu = document.getElementById(`${prefix}VarietyMenu`);
+  const otherPrefix = prefix === "new" ? "edit" : "new";
+  const otherMenu = document.getElementById(`${otherPrefix}VarietyMenu`);
+  if (otherMenu) otherMenu.classList.add("hidden");
+
+  const willOpen = menu.classList.contains("hidden");
+  menu.classList.toggle("hidden", !willOpen);
+  if (willOpen) {
+    const search = document.getElementById(`${prefix}VarietySearch`);
+    search.value = "";
+    filterVarietyDropdown(prefix);
+    setTimeout(() => search.focus(), 30);
+  }
+}
+
+function filterVarietyDropdown(prefix) {
+  const search = document.getElementById(`${prefix}VarietySearch`).value || "";
+  const listEl = document.getElementById(`${prefix}VarietyList`);
+  const items = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.searchVarieties(search) : [];
+  if (!items.length) {
+    listEl.innerHTML = `<p class="text-center text-[11px] text-stone-400 py-3">لا توجد نتائج مطابقة</p>`;
+    return;
+  }
+  const activeKey = varietyState[prefix].isOther ? "other" : varietyState[prefix].key;
+  listEl.innerHTML = items
+    .map((item) => {
+      const selected = activeKey === item.key;
+      const isOther = item.key === "other";
+      return `
+        <button type="button" onclick="selectVariety('${prefix}', '${escapeHtml(item.key)}')"
+          class="w-full text-right px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition ${
+            selected ? "bg-emerald-50 text-emerald-900 font-bold" : "hover:bg-stone-50 text-stone-700"
+          } ${isOther ? "border-t border-stone-100 mt-1 pt-2.5" : ""}">
+          <span class="min-w-0">
+            <span class="block text-xs truncate">${escapeHtml(item.labelAr)}</span>
+            <span class="block text-[10px] text-stone-400 truncate" dir="ltr">${escapeHtml(item.labelEn)}</span>
+          </span>
+          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 shrink-0">${escapeHtml(item.category)}</span>
+        </button>
+      `;
+    })
+    .join("");
+}
+
+function setVarietySelection(prefix, key, fallbackTitle, fallbackCategory) {
+  const catalog = window.CROPFLOW_VARIETIES;
+  const meta = key && catalog ? catalog.findVarietyByKey(key) : null;
+  const labelEl = document.getElementById(`${prefix}VarietyLabel`);
+  const badgeEl = document.getElementById(`${prefix}VarietyCatBadge`);
+  const customWrap = document.getElementById(`${prefix}CustomVarietyWrap`);
+  const customInput = document.getElementById(`${prefix}CustomVariety`);
+  const catSelect = document.getElementById(`${prefix}Category`);
+
+  if (!key && !fallbackTitle) {
+    varietyState[prefix] = { key: "", label: "", categoryLabel: "خضار", isOther: false };
+    labelEl.textContent = "اختر الصنف (ابحث بالعربي أو الإنجليزي)...";
+    labelEl.className = "text-stone-400 truncate";
+    badgeEl.classList.add("hidden");
+    customWrap.classList.add("hidden");
+    customInput.value = "";
+    return;
+  }
+
+  if (key === "other" || (!meta && fallbackTitle)) {
+    varietyState[prefix] = {
+      key: key && key !== "other" ? key : "other",
+      label: fallbackTitle || "",
+      categoryLabel: fallbackCategory || "خضار",
+      isOther: true
+    };
+    labelEl.textContent = "أخرى (إدخال يدوي)";
+    labelEl.className = "text-stone-800 font-semibold truncate";
+    badgeEl.textContent = fallbackCategory || "أخرى";
+    badgeEl.classList.remove("hidden");
+    customWrap.classList.remove("hidden");
+    customInput.value = fallbackTitle || "";
+    if (catSelect && categories.includes(fallbackCategory) && fallbackCategory !== "الكل") {
+      catSelect.value = fallbackCategory;
+    }
+    return;
+  }
+
+  if (meta) {
+    varietyState[prefix] = {
+      key: meta.key,
+      label: meta.labelAr,
+      categoryLabel: meta.category,
+      isOther: false
+    };
+    labelEl.textContent = meta.labelAr;
+    labelEl.className = "text-stone-800 font-semibold truncate";
+    badgeEl.textContent = meta.category;
+    badgeEl.classList.remove("hidden");
+    customWrap.classList.add("hidden");
+    customInput.value = "";
+  }
+}
+
+function selectVariety(prefix, key) {
+  const catalog = window.CROPFLOW_VARIETIES;
+  const meta = catalog ? catalog.findVarietyByKey(key) : null;
+  document.getElementById(`${prefix}VarietyMenu`).classList.add("hidden");
+
+  if (!meta) return;
+  if (meta.key === "other") {
+    setVarietySelection(prefix, "other", "", document.getElementById(`${prefix}Category`).value || "خضار");
+    setTimeout(() => document.getElementById(`${prefix}CustomVariety`).focus(), 30);
+    return;
+  }
+
+  setVarietySelection(prefix, meta.key);
+
+  const titleEl = document.getElementById(`${prefix}Title`);
+  const unitEl = document.getElementById(`${prefix}Unit`);
+  if (prefix === "new") {
+    titleEl.value = meta.labelAr;
+    if (unitEl && meta.defaultUnit) unitEl.value = meta.defaultUnit;
+  } else if (!titleEl.value.trim()) {
+    titleEl.value = meta.labelAr;
+  }
+}
+
+function resolveVarietyForSave(prefix, titleFallback) {
+  const st = varietyState[prefix];
+  const catalog = window.CROPFLOW_VARIETIES;
+  if (st.isOther) {
+    const manualName = document.getElementById(`${prefix}CustomVariety`).value.trim() || titleFallback;
+    if (!manualName) {
+      throw new Error("أدخل اسم الصنف اليدوي.");
+    }
+    const categoryLabel = document.getElementById(`${prefix}Category`).value || "خضار";
+    return {
+      varietyKey: catalog ? catalog.slugifyCustomVariety(manualName) : "other",
+      categoryLabel,
+      suggestedTitle: manualName
+    };
+  }
+  if (!st.key) {
+    // Graceful fallback if user typed title directly without picking from dropdown
+    const guessed = catalog && titleFallback ? catalog.guessVarietyFromTitle(titleFallback) : null;
+    if (guessed) {
+      return {
+        varietyKey: guessed.key,
+        categoryLabel: guessed.category,
+        suggestedTitle: titleFallback
+      };
+    }
+    throw new Error("اختر الصنف الزراعي من القائمة.");
+  }
+  return {
+    varietyKey: st.key,
+    categoryLabel: st.categoryLabel || "خضار",
+    suggestedTitle: st.label || titleFallback
+  };
+}
+
 let editingProductId = null;
 let editingProductImageUrl = "";
 
@@ -692,8 +1197,16 @@ function openEditProduct(id) {
   editingProductId = p.id;
   editingProductImageUrl = p.imageUrl || window.CROPFLOW_DEMO.defaultProductImage;
 
+  const catLabel = p.categoryLabel || p.category || "خضار";
+  const vKey =
+    p.varietyKey ||
+    (window.CROPFLOW_VARIETIES && window.CROPFLOW_VARIETIES.guessVarietyFromTitle(p.title)?.key) ||
+    "other";
+
+  setVarietySelection("edit", vKey, p.title, catLabel);
+  document.getElementById("editVarietyMenu").classList.add("hidden");
+
   document.getElementById("editTitle").value = p.title || "";
-  document.getElementById("editCategory").value = categories.includes(p.category) && p.category !== "الكل" ? p.category : "خضار";
   document.getElementById("editUnit").value = p.unit || "كغ";
   document.getElementById("editPrice").value = Number(p.price || 0);
   document.getElementById("editQty").value = Number(p.qtyAvailable || 1);
@@ -744,8 +1257,14 @@ async function handleEditProductImageSelect(event) {
 async function saveEditedProduct() {
   if (!currentUser || currentUser.role !== "farmer" || !editingProductId) return;
 
-  const title = document.getElementById("editTitle").value.trim();
-  const category = document.getElementById("editCategory").value;
+  const rawTitle = document.getElementById("editTitle").value.trim();
+  let varietyInfo;
+  try {
+    varietyInfo = resolveVarietyForSave("edit", rawTitle);
+  } catch (err) {
+    return showToast(err.message);
+  }
+  const title = rawTitle || varietyInfo.suggestedTitle;
   const unit = document.getElementById("editUnit").value;
   const price = parseFloat(document.getElementById("editPrice").value);
   const qtyAvailable = parseInt(document.getElementById("editQty").value, 10);
@@ -767,7 +1286,9 @@ async function saveEditedProduct() {
     const targetId = editingProductId;
     const updates = {
       title,
-      category,
+      varietyKey: varietyInfo.varietyKey,
+      categoryLabel: varietyInfo.categoryLabel,
+      category: varietyInfo.categoryLabel,
       unit,
       price,
       qtyAvailable,
@@ -785,6 +1306,8 @@ async function saveEditedProduct() {
 
     renderProducts();
     renderFarmerMyProducts();
+    renderMarketAverages();
+    syncMarketAveragesSnapshot();
     if (currentFarmId) {
       const farmProducts = products.filter((p) => p.farmId === currentFarmId);
       const farmGrid = document.getElementById("farmProductGrid");
@@ -811,6 +1334,12 @@ async function saveEditedProduct() {
   }
 }
 
+function syncMarketAveragesSnapshot() {
+  if (!window.CropFlowMarketAverages || !window.CropFlowStore.saveMarketAverages) return;
+  const avgs = window.CropFlowMarketAverages.compute(products, 72);
+  window.CropFlowStore.saveMarketAverages(avgs).catch(() => {});
+}
+
 async function removeFarmerProduct(id) {
   if (!confirm("هل تريد حذف هذا المحصول؟")) return;
   try {
@@ -818,6 +1347,8 @@ async function removeFarmerProduct(id) {
     products = products.filter((p) => p.id !== id);
     renderProducts();
     renderFarmerMyProducts();
+    renderMarketAverages();
+    syncMarketAveragesSnapshot();
     showToast("تم حذف المحصول");
   } catch (err) {
     console.error(err);
@@ -857,8 +1388,14 @@ async function handleProductImageSelect(event) {
 async function addProductFromFarmer() {
   if (!currentUser || currentUser.role !== "farmer") return;
 
-  const title = document.getElementById("newTitle").value.trim();
-  const category = document.getElementById("newCategory").value;
+  const rawTitle = document.getElementById("newTitle").value.trim();
+  let varietyInfo;
+  try {
+    varietyInfo = resolveVarietyForSave("new", rawTitle);
+  } catch (err) {
+    return showToast(err.message);
+  }
+  const title = rawTitle || varietyInfo.suggestedTitle;
   const unit = document.getElementById("newUnit").value;
   const price = parseFloat(document.getElementById("newPrice").value);
   const qtyAvailable = parseInt(document.getElementById("newQty").value, 10);
@@ -869,6 +1406,12 @@ async function addProductFromFarmer() {
   if (!title) return showToast("أدخل اسم المحصول");
   if (!price || price <= 0) return showToast("أدخل سعراً صحيحاً");
   if (!qtyAvailable || qtyAvailable <= 0) return showToast("أدخل الكمية المتوفرة");
+  if (availableFrom && availableUntil && availableUntil < availableFrom) {
+    return showToast("تاريخ النهاية لا يمكن أن يسبق تاريخ البداية");
+  }
+
+  const meta = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.findVarietyByKey(varietyInfo.varietyKey) : null;
+  const fallbackImg = (meta && meta.defaultImage) || window.CROPFLOW_DEMO.defaultProductImage;
 
   const btn = document.getElementById("publishProductBtn");
   btn.disabled = true;
@@ -877,13 +1420,15 @@ async function addProductFromFarmer() {
   try {
     const created = await window.CropFlowStore.addProduct({
       title,
-      category,
+      varietyKey: varietyInfo.varietyKey,
+      categoryLabel: varietyInfo.categoryLabel,
+      category: varietyInfo.categoryLabel,
       unit,
       price,
       qtyAvailable,
       availableFrom,
       availableUntil,
-      imageUrl: selectedProductImageUrl || window.CROPFLOW_DEMO.defaultProductImage,
+      imageUrl: selectedProductImageUrl || fallbackImg,
       farmId: currentUser.uid,
       farmName: currentUser.farmName || currentUser.name
     });
@@ -891,8 +1436,11 @@ async function addProductFromFarmer() {
     products.unshift(created);
     renderProducts();
     renderFarmerMyProducts();
+    renderMarketAverages();
+    syncMarketAveragesSnapshot();
 
     // Reset form
+    setVarietySelection("new", "");
     document.getElementById("newTitle").value = "";
     document.getElementById("newPrice").value = "";
     document.getElementById("newQty").value = "";
@@ -993,9 +1541,17 @@ function handleCsvFile(event) {
       const availableFrom = idxFrom >= 0 && cols[idxFrom] ? cols[idxFrom] : today;
       const availableUntil = idxUntil >= 0 && cols[idxUntil] ? cols[idxUntil] : defaultUntil;
 
+      const catLabel = categories.includes(category) && category !== "الكل" ? category : "خضار";
+      const guessedVariety = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.guessVarietyFromTitle(title) : null;
+      const varietyKey = guessedVariety
+        ? guessedVariety.key
+        : (window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.slugifyCustomVariety(title) : "other");
+
       parsedCsvRows.push({
         title,
-        category: categories.includes(category) && category !== "الكل" ? category : "خضار",
+        varietyKey,
+        categoryLabel: guessedVariety ? guessedVariety.category : catLabel,
+        category: guessedVariety ? guessedVariety.category : catLabel,
         qtyAvailable: Math.max(1, parseInt(qtyRaw, 10) || 100),
         unit: unit || "كغ",
         price: Math.max(0.05, parseFloat(priceRaw) || 0.5),
@@ -1060,6 +1616,8 @@ async function saveCsvProducts() {
     clearCsvPreview();
     renderProducts();
     renderFarmerMyProducts();
+    renderMarketAverages();
+    syncMarketAveragesSnapshot();
     showToast(`تم حفظ ${created.length} محاصيل بنجاح`);
     setFarmerTab("add");
   } catch (err) {
@@ -1145,16 +1703,311 @@ async function changeOrderStatus(orderId, status) {
   }
 }
 
+/* ---------- Market Averages View (48-72h) ---------- */
+function renderMarketCategories() {
+  const bar = document.getElementById("marketCategoryBar");
+  if (!bar) return;
+  bar.innerHTML = categories
+    .map((c) => {
+      const active = activeMarketCat === c;
+      return `
+        <button type="button" onclick="selectMarketCategory('${escapeHtml(c)}')"
+          class="px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition ${
+            active
+              ? "bg-emerald-600 text-white shadow-sm"
+              : "bg-white text-stone-600 border border-stone-200"
+          }">
+          ${escapeHtml(c)}
+        </button>
+      `;
+    })
+    .join("");
+}
+
+function selectMarketCategory(cat) {
+  activeMarketCat = cat;
+  renderMarketCategories();
+  renderMarketAverages();
+}
+
+function setMarketWindow(hours) {
+  marketWindowHours = hours === 48 ? 48 : 72;
+  document.getElementById("mWin48").className = `px-3.5 py-1.5 rounded-xl text-[11px] transition ${
+    marketWindowHours === 48 ? "font-bold bg-white text-stone-800 shadow-sm" : "font-semibold text-stone-500"
+  }`;
+  document.getElementById("mWin72").className = `px-3.5 py-1.5 rounded-xl text-[11px] transition ${
+    marketWindowHours === 72 ? "font-bold bg-white text-stone-800 shadow-sm" : "font-semibold text-stone-500"
+  }`;
+  renderMarketAverages();
+}
+
+/* ---------- Quick Variety Picker beside Search Bars (home & market) ---------- */
+function toggleQuickPicker(scope, ev) {
+  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+  const menu = document.getElementById(`${scope}QuickMenu`);
+  if (!menu) return;
+  const other = scope === "home" ? "market" : "home";
+  const otherMenu = document.getElementById(`${other}QuickMenu`);
+  if (otherMenu) otherMenu.classList.add("hidden");
+
+  const willOpen = menu.classList.contains("hidden");
+  menu.classList.toggle("hidden", !willOpen);
+  if (willOpen) {
+    const search = document.getElementById(`${scope}QuickSearch`);
+    if (search) search.value = "";
+    filterQuickPicker(scope);
+    if (search) setTimeout(() => search.focus(), 30);
+  }
+}
+
+function filterQuickPicker(scope) {
+  const searchEl = document.getElementById(`${scope}QuickSearch`);
+  const q = searchEl ? searchEl.value || "" : "";
+  const listEl = document.getElementById(`${scope}QuickList`);
+  if (!listEl) return;
+  const items = window.CROPFLOW_VARIETIES
+    ? window.CROPFLOW_VARIETIES.searchVarieties(q).filter((x) => x.key !== "other")
+    : [];
+  if (!items.length) {
+    listEl.innerHTML = `<p class="text-center text-[11px] text-stone-400 py-3">لا توجد أصناف مطابقة</p>`;
+    return;
+  }
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  listEl.innerHTML = items
+    .map((item) => `
+      <button type="button" onclick="selectQuickVariety('${scope}', '${escapeHtml(item.key)}')"
+        class="w-full text-right px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-emerald-50 transition">
+        <span class="min-w-0">
+          <span class="block text-xs font-semibold text-stone-800 truncate">${escapeHtml(isEn ? item.labelEn : item.labelAr)}</span>
+          <span class="block text-[10px] text-stone-400 truncate">${escapeHtml(isEn ? item.labelAr : item.labelEn)}</span>
+        </span>
+        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 shrink-0">${escapeHtml(item.category)}</span>
+      </button>
+    `)
+    .join("");
+}
+
+function selectQuickVariety(scope, key) {
+  const menu = document.getElementById(`${scope}QuickMenu`);
+  if (menu) menu.classList.add("hidden");
+  const meta = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.findVarietyByKey(key) : null;
+  if (!meta) return;
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+
+  if (scope === "home") {
+    selectedHomeVarietyKey = meta.key;
+    activeCat = "الكل";
+    renderCategories();
+    const si = document.getElementById("searchInput");
+    if (si) si.value = isEn ? meta.labelEn : meta.labelAr;
+    renderProducts();
+  } else {
+    const msi = document.getElementById("marketSearchInput");
+    if (msi) msi.value = isEn ? meta.labelEn : meta.labelAr;
+    activeMarketCat = "الكل";
+    renderMarketCategories();
+    renderMarketAverages();
+  }
+  openVarietyDetail(meta.key);
+}
+
+function renderMarketAverages() {
+  const grid = document.getElementById("marketGrid");
+  const empty = document.getElementById("marketEmptyState");
+  const countEl = document.getElementById("marketSummaryCount");
+  if (!grid || !window.CropFlowMarketAverages) return;
+
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  const cur = isEn ? "JOD" : "د.أ";
+  const all = window.CropFlowMarketAverages.compute(products, marketWindowHours);
+  const q = (document.getElementById("marketSearchInput")?.value || "").trim().toLowerCase();
+  const normQ = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.normalizeArabic(q) : q;
+
+  const filtered = all.filter((item) => {
+    const matchCat = activeMarketCat === "الكل" || item.categoryLabel === activeMarketCat;
+    const meta = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.findVarietyByKey(item.varietyKey) : null;
+    const arName = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.normalizeArabic(item.varietyName) : item.varietyName.toLowerCase();
+    const catNorm = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.normalizeArabic(item.categoryLabel) : item.categoryLabel.toLowerCase();
+    const enName = meta ? String(meta.labelEn || "").toLowerCase() : "";
+    const matchQ =
+      !q ||
+      arName.includes(normQ) ||
+      catNorm.includes(normQ) ||
+      enName.includes(q) ||
+      String(item.varietyKey || "").toLowerCase().includes(q);
+    return matchCat && matchQ;
+  });
+
+  if (countEl) {
+    countEl.textContent = isEn ? `${filtered.length} varieties` : `${filtered.length} صنف`;
+  }
+
+  if (!filtered.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+
+  empty.classList.add("hidden");
+  grid.innerHTML = filtered
+    .map((m) => {
+      const updatedRel = window.CropFlowMarketAverages.formatRelativeArabicTime(m.updatedAt, isEn ? "en" : "ar");
+      const displayName = isEn ? (m.varietyNameEn || m.varietyName) : m.varietyName;
+      const farmsWord = isEn
+        ? `${m.farmsCount} farm${m.farmsCount === 1 ? "" : "s"}`
+        : (m.farmsCount === 1 ? "مزرعة واحدة" : m.farmsCount === 2 ? "مزرعتان" : `${m.farmsCount} مزارع`);
+      const offersWord = isEn
+        ? `${m.offersCount} offer${m.offersCount === 1 ? "" : "s"}`
+        : (m.offersCount === 1 ? "عرض واحد" : m.offersCount === 2 ? "عرضان" : `${m.offersCount} عروض`);
+      const farmLabel = m.farmNames && m.farmNames.length > 1
+        ? `${m.latestFarmName} +${m.farmNames.length - 1}`
+        : (m.latestFarmName || (isEn ? "Farm" : "مزرعة"));
+      const safeImg = safeUrl(m.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
+
+      return `
+        <div onclick="openVarietyDetail('${escapeHtml(m.varietyKey)}')" class="bg-white rounded-3xl overflow-hidden border border-stone-200/70 shadow-sm cursor-pointer hover:shadow-md transition">
+          <div class="relative aspect-[4/3] bg-stone-100">
+            <img src="${safeImg}" alt="${escapeHtml(displayName)}" loading="lazy" class="w-full h-full object-cover" />
+            <span class="absolute top-2 right-2 bg-white/90 backdrop-blur-sm text-[10px] font-bold text-stone-700 px-2 py-0.5 rounded-full">
+              ${escapeHtml(m.categoryLabel)}
+            </span>
+            <span class="absolute bottom-2 left-2 bg-stone-900/65 text-white text-[9px] font-semibold px-2 py-0.5 rounded-full">
+              ${escapeHtml(updatedRel)}
+            </span>
+          </div>
+          <div class="p-3 space-y-1.5">
+            <h4 class="text-xs font-extrabold text-stone-800 truncate">${escapeHtml(displayName)}</h4>
+            <div class="flex items-baseline justify-between gap-1">
+              <span class="text-sm font-extrabold text-emerald-700">${m.avgPrice.toFixed(2)} ${cur} <span class="text-[10px] font-normal text-stone-400">/ ${escapeHtml(m.unit)}</span></span>
+            </div>
+            <p class="text-[10px] text-stone-500 font-medium truncate">🏡 ${escapeHtml(farmLabel)}</p>
+            <div class="pt-1 border-t border-stone-100 flex items-center justify-between text-[10px] text-stone-500 font-medium">
+              <span>${offersWord}</span>
+              <span>${farmsWord}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function openVarietyDetail(varietyKey) {
+  currentDetailVarietyKey = varietyKey;
+  renderVarietyDetail(varietyKey);
+  navigate("variety");
+}
+
+function renderVarietyDetail(varietyKey) {
+  const headerEl = document.getElementById("varietyDetailHeader");
+  const listEl = document.getElementById("varietyOffersList");
+  const emptyEl = document.getElementById("varietyOffersEmpty");
+  if (!headerEl || !listEl || !window.CropFlowMarketAverages) return;
+
+  const isEn = window.CropFlowI18n && window.CropFlowI18n.getLang() === "en";
+  const cur = isEn ? "JOD" : "د.أ";
+  const allSummaries = window.CropFlowMarketAverages.compute(products, marketWindowHours);
+  let summary = allSummaries.find((s) => s.varietyKey === varietyKey);
+
+  // If no offers within the selected 48h/72h window, check all offers for this variety
+  if (!summary) {
+    const allTime = window.CropFlowMarketAverages.compute(products, 24 * 365);
+    summary = allTime.find((s) => s.varietyKey === varietyKey);
+  }
+
+  if (!summary) {
+    const meta = window.CROPFLOW_VARIETIES ? window.CROPFLOW_VARIETIES.findVarietyByKey(varietyKey) : null;
+    headerEl.innerHTML = `<p class="text-sm font-bold text-stone-700">${escapeHtml(meta ? (isEn ? meta.labelEn : meta.labelAr) : varietyKey)}</p>`;
+    listEl.innerHTML = "";
+    emptyEl.classList.remove("hidden");
+    return;
+  }
+
+  const displayName = isEn ? (summary.varietyNameEn || summary.varietyName) : summary.varietyName;
+  const farmsWord = isEn
+    ? `${summary.farmsCount} farm${summary.farmsCount === 1 ? "" : "s"}`
+    : (summary.farmsCount === 1 ? "مزرعة واحدة" : summary.farmsCount === 2 ? "مزرعتان" : `${summary.farmsCount} مزارع`);
+  const offersWord = isEn
+    ? `${summary.offersCount} offer${summary.offersCount === 1 ? "" : "s"}`
+    : (summary.offersCount === 1 ? "عرض واحد" : summary.offersCount === 2 ? "عرضان" : `${summary.offersCount} عروض`);
+  const safeImg = safeUrl(summary.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
+
+  headerEl.innerHTML = `
+    <div class="flex items-center gap-3.5">
+      <img src="${safeImg}" alt="${escapeHtml(displayName)}" class="w-20 h-20 rounded-2xl object-cover border border-stone-100 shrink-0" />
+      <div class="flex-1 min-w-0 space-y-1">
+        <span class="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100">${escapeHtml(summary.categoryLabel)}</span>
+        <h2 class="text-base font-extrabold text-stone-800 truncate">${escapeHtml(displayName)}</h2>
+        <p class="text-sm font-extrabold text-emerald-700">
+          ${summary.avgPrice.toFixed(2)} ${cur}
+          <span class="text-[11px] font-normal text-stone-400">/ ${escapeHtml(summary.unit)} (${isEn ? "Avg" : "متوسط"})</span>
+        </p>
+        <p class="text-[11px] text-stone-500">${offersWord} • ${farmsWord}</p>
+      </div>
+    </div>
+  `;
+
+  if (!summary.offers || !summary.offers.length) {
+    listEl.innerHTML = "";
+    emptyEl.classList.remove("hidden");
+    return;
+  }
+
+  emptyEl.classList.add("hidden");
+  listEl.innerHTML = summary.offers
+    .map((o) => {
+      const farm = getFarmInfo(o.farmId, o.farmName);
+      const postedRel = window.CropFlowMarketAverages.formatRelativeArabicTime(o.createdAt, isEn ? "en" : "ar");
+      const safeId = escapeHtml(o.id);
+      const safeFarmId = escapeHtml(o.farmId);
+      return `
+        <div class="bg-white rounded-3xl p-3.5 border border-stone-200/80 shadow-sm flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0 flex-1">
+            <img src="${safeUrl(farm.img, window.CROPFLOW_DEMO.defaultFarmImage)}" alt="${escapeHtml(farm.name)}" class="w-11 h-11 rounded-full object-cover border border-stone-100 shrink-0" />
+            <div class="min-w-0">
+              <button onclick="openFarm('${safeFarmId}')" class="text-xs font-extrabold text-stone-800 hover:text-emerald-700 truncate block text-right">${escapeHtml(farm.name)}</button>
+              <p class="text-[10px] text-stone-400 truncate">📍 ${escapeHtml(farm.location)} • ${escapeHtml(postedRel)}</p>
+              <p class="text-[10px] text-stone-500 mt-0.5">${isEn ? "Qty" : "الكمية"}: ${escapeHtml(o.qtyAvailable)} ${escapeHtml(o.unit || "كغ")}</p>
+            </div>
+          </div>
+          <div class="flex flex-col items-end gap-1.5 shrink-0">
+            <span class="text-xs font-extrabold text-emerald-700">${Number(o.price || 0).toFixed(2)} ${cur}</span>
+            <button onclick="addToCart('${safeId}')" class="px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition">
+              + ${isEn ? "Add" : "أضف"}
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 function navigate(view) {
   if (view !== "auth") lastView = view;
-  ["home", "farm", "auth", "farmer"].forEach((v) => {
-    document.getElementById(`view-${v}`).classList.toggle("hidden", v !== view);
+  ["home", "farm", "market", "variety", "auth", "farmer"].forEach((v) => {
+    const el = document.getElementById(`view-${v}`);
+    if (el) el.classList.toggle("hidden", v !== view);
   });
   document.getElementById("mainHeader").classList.toggle("hidden", view === "auth");
+
+  const marketBtn = document.getElementById("marketNavBtn");
+  if (marketBtn) {
+    marketBtn.className =
+      view === "market" || view === "variety"
+        ? "text-[11px] font-bold px-2.5 py-1.5 rounded-full bg-emerald-600 text-white border border-emerald-600 transition whitespace-nowrap"
+        : "text-[11px] font-semibold px-2.5 py-1.5 rounded-full bg-white text-stone-700 border border-stone-200 hover:border-emerald-300 transition whitespace-nowrap";
+  }
 
   if (view === "farmer") {
     renderFarmerMyProducts();
     if (farmerTab === "orders") loadFarmerOrders();
+  }
+  if (view === "market") {
+    renderMarketCategories();
+    renderMarketAverages();
+  }
+  if (view === "variety" && currentDetailVarietyKey) {
+    renderVarietyDetail(currentDetailVarietyKey);
   }
   if (view === "home") {
     renderProducts();
@@ -1176,6 +2029,8 @@ async function loadMarketplaceData() {
     farmsMap = farmers;
     products = list;
     renderProducts();
+    renderMarketAverages();
+    if (currentDetailVarietyKey) renderVarietyDetail(currentDetailVarietyKey);
     if (currentUser && currentUser.role === "farmer") {
       renderFarmerMyProducts();
     }
@@ -1185,15 +2040,51 @@ async function loadMarketplaceData() {
   }
 }
 
+// Close dropdowns when clicking outside
+document.addEventListener("click", (e) => {
+  ["new", "edit"].forEach((prefix) => {
+    const picker = document.getElementById(`${prefix}VarietyPicker`);
+    const menu = document.getElementById(`${prefix}VarietyMenu`);
+    if (picker && menu && !picker.contains(e.target)) {
+      menu.classList.add("hidden");
+    }
+  });
+  ["home", "market"].forEach((scope) => {
+    const picker = document.getElementById(`${scope}QuickPicker`);
+    const menu = document.getElementById(`${scope}QuickMenu`);
+    if (picker && menu && !picker.contains(e.target)) {
+      menu.classList.add("hidden");
+    }
+  });
+});
+
+// Close dropdowns/modals on Escape key
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeSettingsModal();
+    closeEditProductModal();
+    closeProductModal();
+    closeCart();
+    closeOrderSuccess();
+    ["homeQuickMenu", "marketQuickMenu", "newVarietyMenu", "editVarietyMenu"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    });
+  }
+});
+
 // Bootstrap
 (function bootstrap() {
   window.CropFlowStore.init();
+  if (window.CropFlowI18n) window.CropFlowI18n.apply();
+  syncLangButtons();
 
   const today = new Date().toISOString().slice(0, 10);
   const fromInput = document.getElementById("newFrom");
   if (fromInput && !fromInput.value) fromInput.value = today;
 
   renderCategories();
+  renderMarketCategories();
   loadMarketplaceData();
 
   window.CropFlowStore.onAuthChange((profile) => {

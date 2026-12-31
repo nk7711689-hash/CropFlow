@@ -3,35 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CropFlow | تهيئة البيانات التجريبية (Seed)</title>
+  <title>CropFlow JO | تهيئة البيانات التجريبية (Seed)</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     * { font-family: 'Cairo', sans-serif; }
-    body { background: #F2F2EE; color: #1F2937; }
+    body { background: #FAFAF8; color: #1F2937; }
   </style>
 </head>
 <body class="min-h-screen flex items-center justify-center p-4">
-  <div class="w-full max-w-[440px] bg-white rounded-3xl p-6 border border-stone-200/80 shadow-sm space-y-4">
+  <div class="w-full max-w-[460px] bg-white rounded-3xl p-6 border border-stone-200/80 shadow-sm space-y-4">
     <div class="flex items-center gap-3">
-      <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-xl">🌱</div>
+      <div class="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center overflow-hidden shrink-0">
+        <img src="assets/logo.png" alt="CropFlow" class="w-7 h-7 object-contain" />
+      </div>
       <div>
-        <h1 class="text-base font-extrabold text-stone-800">تهيئة بيانات CropFlow التجريبية</h1>
+        <h1 class="text-base font-extrabold text-stone-800">تهيئة بيانات CropFlow JO التجريبية</h1>
         <p id="modeBadge" class="text-[11px] text-stone-500">جارٍ التحقق من إعدادات Firebase...</p>
       </div>
     </div>
 
-    <div class="bg-stone-50 rounded-2xl p-3.5 border border-stone-100 text-xs text-stone-600 space-y-1.5">
-      <p><strong class="text-stone-800">مزارع:</strong> farmer@cropflow.demo / Crop1234! — مزرعة الوادي الأخضر</p>
-      <p><strong class="text-stone-800">مشتري:</strong> buyer@cropflow.demo / Crop1234! — مطعم الريف الطازج</p>
-      <p><strong class="text-stone-800">المحاصيل:</strong> 6 محاصيل طازجة مرتبطة بـ farmId المزرعة</p>
+    <!-- Safe current farm seeder (no account deletion) -->
+    <div class="bg-emerald-50/70 rounded-2xl p-3.5 border border-emerald-100 space-y-2.5">
+      <div>
+        <h2 class="text-xs font-extrabold text-emerald-900">تعبئة مزرعتي الحالية (آمن — دون مسح الحساب)</h2>
+        <p id="currentUserLine" class="text-[11px] text-emerald-700/90 mt-0.5">جارٍ التحقق من الجلسة الحالية...</p>
+      </div>
+      <button id="seedMyFarmBtn" onclick="runSeedMyFarm()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-2xl shadow-sm transition disabled:opacity-50">
+        تعبئة المزرعة الحالية بـ 12 محصولاً متنوعاً
+      </button>
     </div>
 
-    <button id="seedBtn" onclick="runSeed()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition">
-      إنشاء الحسابات والمحاصيل التجريبية الآن
+    <div class="bg-stone-50 rounded-2xl p-3.5 border border-stone-100 text-xs text-stone-600 space-y-1.5">
+      <p><strong class="text-stone-800">تهيئة السوق الكامل:</strong> 10 مزارع أردنية واقعية + حساب مشتري + 44 محصولاً ضمن آخر 72 ساعة (معرفات ثابتة بدون تكرار).</p>
+      <p><strong class="text-stone-800">الدخول التجريبي:</strong> <span dir="ltr">farmer@cropflow.demo</span> أو <span dir="ltr">0792345678</span> / <span dir="ltr">Crop1234!</span></p>
+    </div>
+
+    <button id="seedBtn" onclick="runSeed()" class="w-full bg-white hover:bg-stone-50 text-stone-800 border border-stone-200 font-bold text-sm py-3 rounded-2xl shadow-sm transition">
+      تشغيل التهيئة الشاملة للسوق (10 مزارع / 44 محصولاً)
     </button>
 
-    <div id="logBox" class="hidden bg-stone-900 text-emerald-100 rounded-2xl p-3.5 text-[11px] leading-6 font-mono whitespace-pre-wrap max-h-56 overflow-y-auto"></div>
+    <div id="logBox" class="hidden bg-stone-900 text-emerald-100 rounded-2xl p-3.5 text-[11px] leading-6 font-mono whitespace-pre-wrap max-h-60 overflow-y-auto"></div>
 
     <a href="index.html" class="block text-center text-xs font-semibold text-emerald-700 hover:underline pt-1">
       ← العودة إلى سوق CropFlow
@@ -44,18 +57,54 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 
   <script src="js/config.js"></script>
+  <script src="js/varieties.js"></script>
+  <script src="js/market-averages.js"></script>
   <script src="js/seed-data.js"></script>
   <script src="js/store.js"></script>
   <script>
+    let activeProfile = null;
     const isLive = window.CropFlowStore.isLiveFirebase();
     document.getElementById('modeBadge').textContent = isLive
       ? 'متصل بـ Firebase الحقيقي (Auth + Firestore)'
       : 'وضع التجربة المحلي (ضع مفاتيح Firebase في js/config.js لتهيئة السحابة)';
 
+    window.CropFlowStore.onAuthChange((profile) => {
+      activeProfile = profile;
+      const line = document.getElementById('currentUserLine');
+      const btn = document.getElementById('seedMyFarmBtn');
+      if (profile && profile.role === 'farmer') {
+        line.textContent = 'المزرعة المسجّلة: ' + (profile.farmName || profile.name) + ' (' + (profile.phone || profile.email || '') + ')';
+        btn.disabled = false;
+      } else if (profile) {
+        line.textContent = 'أنت مسجّل كحساب مشتري (' + (profile.name || '') + '). سجّل بحساب مزارع أولاً.';
+        btn.disabled = true;
+      } else {
+        line.textContent = 'لا يوجد مزارع مسجّل دخول حالياً — سجّل دخولك من الصفحة الرئيسية ثم عد هنا.';
+        btn.disabled = true;
+      }
+    });
+
     function appendLog(msg) {
       const box = document.getElementById('logBox');
       box.classList.remove('hidden');
-      box.textContent += (box.textContent ? '\n' : '') + '• ' + msg;
+      box.textContent += (box.textContent ? '\n' : '') + msg;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function runSeedMyFarm() {
+      const btn = document.getElementById('seedMyFarmBtn');
+      const box = document.getElementById('logBox');
+      box.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'جارٍ تعبئة المزرعة...';
+      try {
+        await window.CropFlowStore.seedCurrentFarmCrops(activeProfile, appendLog);
+        btn.textContent = 'تمت تعبئة مزرعتك بنجاح ✓';
+      } catch (err) {
+        appendLog('✗ خطأ: ' + (err.message || err));
+        btn.disabled = false;
+        btn.textContent = 'إعادة المحاولة';
+      }
     }
 
     async function runSeed() {
@@ -66,10 +115,10 @@
       btn.textContent = 'جارٍ التهيئة...';
       try {
         const res = await window.CropFlowStore.seedDemoData(appendLog);
-        appendLog('اكتملت التهيئة بنجاح (' + res.mode + ').');
+        appendLog('✓ اكتملت التهيئة (' + res.mode + ') — ' + res.farmsCount + ' مزارع، ' + res.productsCount + ' محصولاً.');
         btn.textContent = 'تمت التهيئة بنجاح ✓';
       } catch (err) {
-        appendLog('خطأ: ' + (err.message || err));
+        appendLog('✗ خطأ: ' + (err.message || err));
         btn.disabled = false;
         btn.textContent = 'إعادة المحاولة';
       }

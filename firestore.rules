@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isFarmer() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'farmer';
+    }
+
+    // users: { uid, name, phone, email, authEmail?, role, farmName?, location?, farmImage? }
+    match /users/{userId} {
+      allow read: if resource.data.role == 'farmer' || isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role in ['buyer', 'farmer'];
+      allow update: if isOwner(userId)
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // products: { id, title, varietyKey, categoryLabel, category, price, unit, qtyAvailable, availableFrom, availableUntil, imageUrl, farmId, farmName, createdAt }
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isFarmer()
+        && request.resource.data.farmId == request.auth.uid;
+      allow update: if isFarmer()
+        && resource.data.farmId == request.auth.uid
+        && request.resource.data.farmId == request.auth.uid;
+      allow delete: if isFarmer()
+        && resource.data.farmId == request.auth.uid;
+    }
+
+    // marketAverages: { varietyKey, varietyName, categoryLabel, unit, avgPrice, minPrice, maxPrice, offersCount, farmsCount, imageUrl, updatedAt }
+    match /marketAverages/{varietyKey} {
+      allow read: if true;
+      allow create, update: if isFarmer();
+      allow delete: if false;
+    }
+
+    // orders: { id, buyerId, buyerName, buyerPhone, farmerId, items, total, status, createdAt }
+    match /orders/{orderId} {
+      allow create: if isSignedIn()
+        && request.resource.data.buyerId == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow read: if isSignedIn()
+        && (resource.data.buyerId == request.auth.uid || resource.data.farmerId == request.auth.uid);
+      allow update: if isSignedIn()
+        && resource.data.farmerId == request.auth.uid;
+      allow delete: if false;
+    }
+  }
+}

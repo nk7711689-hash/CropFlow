@@ -1,19 +1,55 @@
 /**
- * CropFlow — Unified Data Service (Firebase Auth + Firestore + Cloudinary)
+ * CropFlow JO — Unified Data Service (Firebase Auth + Firestore + Cloudinary)
  *
- * عند وجود إعدادات Firebase في config.js يعمل التطبيق مباشرة مع Firebase Auth و Firestore.
- * عند عدم وجودها يعمل تلقائياً في وضع التجربة المحلي (localStorage) بنفس الهيكل تماماً.
+ * - يدعم تسجيل الدخول وإنشاء الحساب برقم الهاتف الأردني (مع تحويل داخلي إلى @phone.cropflow.jo لـ Firebase Auth)
+ *   بدون الحاجة لأي خدمة SMS OTP مدفوعة، مع الحفاظ التام على تسجيل الدخول بالإيميل للحسابات القديمة.
+ * - يحفظ varietyKey و categoryLabel في كل منتج، ويدعم تخزين وحساب متوسط أسعار السوق.
+ * - يعمل تلقائياً في وضع التجربة المحلي (localStorage) إن لم تُضبط مفاتيح Firebase في config.js.
  */
 (function () {
-  const LS_USERS = "cropflow_demo_users_v1";
-  const LS_PRODUCTS = "cropflow_demo_products_v1";
+  const LS_USERS = "cropflow_demo_users_v2";
+  const LS_PRODUCTS = "cropflow_demo_products_v2";
+  const LS_AVERAGES = "cropflow_market_averages_v1";
   const LS_ORDERS = "cropflow_demo_orders_v1";
-  const LS_SESSION = "cropflow_demo_session_v1";
+  const LS_SESSION = "cropflow_demo_session_v2";
+
+  const PHONE_AUTH_DOMAIN = "phone.cropflow.jo";
 
   let useFirebase = false;
   let auth = null;
   let db = null;
   let initialized = false;
+
+  function toAsciiDigits(input) {
+    return String(input || "")
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  }
+
+  function normalizeJordanPhone(input) {
+    let digits = toAsciiDigits(input).replace(/\D/g, "");
+    if (!digits) return "";
+    if (digits.startsWith("00962")) digits = digits.slice(5);
+    else if (digits.startsWith("962")) digits = digits.slice(3);
+    if (digits.length === 9 && digits.startsWith("7")) {
+      digits = "0" + digits;
+    }
+    return digits;
+  }
+
+  function isValidJordanPhone(input) {
+    const norm = normalizeJordanPhone(input);
+    return /^07[789]\d{7}$/.test(norm);
+  }
+
+  function phoneToAuthEmail(input) {
+    const norm = normalizeJordanPhone(input);
+    return norm ? `${norm}@${PHONE_AUTH_DOMAIN}` : "";
+  }
+
+  function isSyntheticPhoneEmail(email) {
+    return String(email || "").toLowerCase().endsWith(`@${PHONE_AUTH_DOMAIN}`);
+  }
 
   function readLS(key, fallback) {
     try {
@@ -28,31 +64,64 @@
     localStorage.setItem(key, JSON.stringify(value));
   }
 
+  const KNOWN_BAD_IMAGE_IDS = [
+    "photo-1615484477778-ca3b77940c25", // wrong pear photo used on eggplant
+    "photo-1597362925123-77861d3fbac7", // wrong mixed veg photo used on zucchini & dates
+    "photo-1518977822534-7049a61ee0c2", // wrong rainfed tomato photo
+    "photo-1561136594-7f68413baa99",    // replaced trellis tomato photo
+    "photo-1623428187969-5da2dcea5ebf", // replaced okra photo
+    "photo-1615485290382-441e4d049cb5", // replaced pomegranate photo
+    "photo-1537640538966-79f369143f8f"  // replaced grapes photo
+  ];
+
+  function repairProductImage(p) {
+    if (!p || typeof p !== "object") return p;
+    const url = String(p.imageUrl || "");
+    const catalog = window.CROPFLOW_VARIETIES;
+    const vKey = p.varietyKey || (catalog && catalog.guessVarietyFromTitle(p.title)?.key) || "";
+    const meta = vKey && catalog ? catalog.findVarietyByKey(vKey) : null;
+    const isStaleOrWrong =
+      !url ||
+      KNOWN_BAD_IMAGE_IDS.some((badId) => url.includes(badId)) ||
+      (vKey === "parsley" && url.includes("photo-1576045057995-568f588f82fb")) ||
+      ((vKey === "thyme_green" || vKey === "sage") && url.includes("photo-1515586000433-45406d8e6662"));
+
+    if (isStaleOrWrong && meta && meta.defaultImage) {
+      return { ...p, varietyKey: vKey || p.varietyKey, imageUrl: meta.defaultImage };
+    }
+    return p;
+  }
+
   function ensureLocalSeed() {
     const demo = window.CROPFLOW_DEMO;
     if (!readLS(LS_USERS, null)) {
-      writeLS(LS_USERS, [demo.farmer, demo.buyer]);
+      const allUsers = [...(demo.farms || [demo.farmer]), demo.buyer];
+      writeLS(LS_USERS, allUsers);
     }
     if (!readLS(LS_PRODUCTS, null)) {
-      const now = Date.now();
-      const seeded = demo.products.map((p, idx) => ({
-        id: p.id,
-        title: p.title,
-        category: p.category,
-        price: Number(p.price),
-        unit: p.unit,
-        qtyAvailable: Number(p.qtyAvailable),
-        availableFrom: p.availableFrom,
-        availableUntil: p.availableUntil,
-        imageUrl: p.imageUrl,
-        farmId: demo.farmer.uid,
-        farmName: demo.farmer.farmName,
-        createdAt: new Date(now - idx * 60000).toISOString()
-      }));
-      writeLS(LS_PRODUCTS, seeded);
+      const seededProducts = demo.buildLocalSeedProducts
+        ? demo.buildLocalSeedProducts()
+        : [];
+      writeLS(LS_PRODUCTS, seededProducts);
+    } else {
+      // Auto-repair stale/wrong image URLs in existing localStorage cache without losing user data
+      const existing = readLS(LS_PRODUCTS, []);
+      let changed = false;
+      const repaired = existing.map((p) => {
+        const fixed = repairProductImage(p);
+        if (fixed !== p) changed = true;
+        return fixed;
+      });
+      if (changed) {
+        writeLS(LS_PRODUCTS, repaired);
+      }
     }
     if (!readLS(LS_ORDERS, null)) {
       writeLS(LS_ORDERS, []);
+    }
+    if (!readLS(LS_AVERAGES, null) && window.CropFlowMarketAverages) {
+      const seededProducts = readLS(LS_PRODUCTS, []);
+      writeLS(LS_AVERAGES, window.CropFlowMarketAverages.compute(seededProducts, 72));
     }
   }
 
@@ -63,17 +132,23 @@
     return copy;
   }
 
-  function mapFirebaseAuthError(err) {
+  function mapFirebaseAuthError(err, isPhoneFlow) {
     const code = (err && err.code) || "";
     switch (code) {
       case "auth/invalid-credential":
       case "auth/wrong-password":
       case "auth/user-not-found":
-        return "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
+        return isPhoneFlow
+          ? "رقم الهاتف أو كلمة المرور غير صحيحة."
+          : "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
       case "auth/email-already-in-use":
-        return "هذا البريد الإلكتروني مسجل مسبقاً.";
+        return isPhoneFlow
+          ? "رقم الهاتف هذا مسجل مسبقاً."
+          : "هذا البريد الإلكتروني مسجل مسبقاً.";
       case "auth/invalid-email":
-        return "صيغة البريد الإلكتروني غير صحيحة.";
+        return isPhoneFlow
+          ? "صيغة رقم الهاتف الأردني غير صحيحة (مثال: 0791234567)."
+          : "صيغة البريد الإلكتروني غير صحيحة.";
       case "auth/weak-password":
         return "كلمة المرور يجب أن تكون 6 أحرف على الأقل.";
       case "auth/too-many-requests":
@@ -124,9 +199,12 @@
             cb({
               uid: fbUser.uid,
               name: fbUser.displayName || fbUser.email || "مستخدم",
-              email: fbUser.email || "",
+              email: isSyntheticPhoneEmail(fbUser.email) ? "" : (fbUser.email || ""),
+              authEmail: fbUser.email || "",
               role: "buyer",
-              phone: ""
+              phone: isSyntheticPhoneEmail(fbUser.email)
+                ? String(fbUser.email || "").split("@")[0]
+                : ""
             });
           }
         } catch (err) {
@@ -134,7 +212,8 @@
           cb({
             uid: fbUser.uid,
             name: fbUser.displayName || fbUser.email || "مستخدم",
-            email: fbUser.email || "",
+            email: isSyntheticPhoneEmail(fbUser.email) ? "" : (fbUser.email || ""),
+            authEmail: fbUser.email || "",
             role: "buyer",
             phone: ""
           });
@@ -153,46 +232,93 @@
     }
   }
 
-  async function signIn(email, password) {
+  /**
+   * Sign in with EITHER a Jordanian phone number OR a legacy email address.
+   */
+  async function signIn(identifier, password) {
     init();
-    const cleanEmail = String(email || "").trim().toLowerCase();
+    const rawId = String(identifier || "").trim();
+    const isEmail = rawId.includes("@");
+    let authEmail = "";
+    let normPhone = "";
+
+    if (isEmail) {
+      authEmail = rawId.toLowerCase();
+    } else {
+      normPhone = normalizeJordanPhone(rawId);
+      if (!isValidJordanPhone(normPhone)) {
+        throw new Error("أدخل رقم هاتف أردني صحيح (مثل 0791234567) أو بريداً إلكترونياً.");
+      }
+      authEmail = phoneToAuthEmail(normPhone);
+    }
+
     if (useFirebase) {
       try {
-        const cred = await auth.signInWithEmailAndPassword(cleanEmail, password);
+        const cred = await auth.signInWithEmailAndPassword(authEmail, password);
         const doc = await db.collection("users").doc(cred.user.uid).get();
         if (doc.exists) return doc.data();
         return {
           uid: cred.user.uid,
-          name: cred.user.displayName || cleanEmail,
-          email: cleanEmail,
+          name: cred.user.displayName || normPhone || authEmail,
+          email: isEmail ? authEmail : "",
+          authEmail,
           role: "buyer",
-          phone: ""
+          phone: normPhone
         };
       } catch (err) {
-        throw new Error(mapFirebaseAuthError(err));
+        throw new Error(mapFirebaseAuthError(err, !isEmail));
       }
     } else {
       const users = readLS(LS_USERS, []);
-      const found = users.find(
-        (u) => String(u.email).toLowerCase() === cleanEmail && u.password === password
-      );
+      const found = users.find((u) => {
+        if (u.password !== password) return false;
+        if (isEmail) {
+          return (
+            String(u.authEmail || "").toLowerCase() === authEmail ||
+            String(u.email || "").toLowerCase() === authEmail
+          );
+        }
+        return (
+          String(u.authEmail || "").toLowerCase() === authEmail ||
+          normalizeJordanPhone(u.phone) === normPhone
+        );
+      });
       if (!found) {
-        throw new Error("البريد الإلكتروني أو كلمة المرور غير صحيحة.");
+        throw new Error(
+          isEmail
+            ? "البريد الإلكتروني أو كلمة المرور غير صحيحة."
+            : "رقم الهاتف أو كلمة المرور غير صحيحة."
+        );
       }
       localStorage.setItem(LS_SESSION, found.uid);
       return sanitizeUser(found);
     }
   }
 
+  /**
+   * Sign up with Jordanian phone as primary identifier (email is optional).
+   * Internally converts phone -> `${phone}@phone.cropflow.jo` for free Firebase Auth Email/Password.
+   */
   async function signUp(payload) {
     init();
-    const cleanEmail = String(payload.email || "").trim().toLowerCase();
+    const normPhone = normalizeJordanPhone(payload.phone);
+    if (!isValidJordanPhone(normPhone)) {
+      throw new Error("أدخل رقم هاتف أردني صحيح يبدأ بـ 077 أو 078 أو 079.");
+    }
+
+    const optionalEmail = String(payload.email || "").trim().toLowerCase();
+    if (optionalEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(optionalEmail)) {
+      throw new Error("صيغة البريد الإلكتروني الاختياري غير صحيحة.");
+    }
+
+    const authEmail = phoneToAuthEmail(normPhone);
     const role = payload.role === "farmer" ? "farmer" : "buyer";
     const profileBase = {
-      name: String(payload.name || "").trim() || (role === "farmer" ? payload.farmName : cleanEmail),
-      email: cleanEmail,
-      role,
-      phone: String(payload.phone || "").trim()
+      name: String(payload.name || "").trim() || (role === "farmer" ? payload.farmName : normPhone),
+      phone: normPhone,
+      email: optionalEmail,
+      authEmail,
+      role
     };
     if (role === "farmer") {
       profileBase.farmName = String(payload.farmName || "").trim();
@@ -202,16 +328,28 @@
 
     if (useFirebase) {
       try {
-        const cred = await auth.createUserWithEmailAndPassword(cleanEmail, payload.password);
+        const cred = await auth.createUserWithEmailAndPassword(authEmail, payload.password);
         const profile = { uid: cred.user.uid, ...profileBase };
         await db.collection("users").doc(cred.user.uid).set(profile);
         return profile;
       } catch (err) {
-        throw new Error(mapFirebaseAuthError(err));
+        throw new Error(mapFirebaseAuthError(err, true));
       }
     } else {
       const users = readLS(LS_USERS, []);
-      if (users.some((u) => String(u.email).toLowerCase() === cleanEmail)) {
+      if (
+        users.some(
+          (u) =>
+            normalizeJordanPhone(u.phone) === normPhone ||
+            String(u.authEmail || "").toLowerCase() === authEmail
+        )
+      ) {
+        throw new Error("رقم الهاتف هذا مسجل مسبقاً.");
+      }
+      if (
+        optionalEmail &&
+        users.some((u) => String(u.email || "").toLowerCase() === optionalEmail)
+      ) {
         throw new Error("هذا البريد الإلكتروني مسجل مسبقاً.");
       }
       if (!payload.password || payload.password.length < 6) {
@@ -258,29 +396,43 @@
     init();
     if (useFirebase) {
       const snap = await db.collection("products").orderBy("createdAt", "desc").get();
-      return snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      return snap.docs.map((doc) => repairProductImage({ id: doc.id, ...doc.data() }));
     } else {
-      const list = readLS(LS_PRODUCTS, []);
+      const list = readLS(LS_PRODUCTS, []).map(repairProductImage);
       return [...list].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     }
+  }
+
+  function buildProductRecord(data, createdAtIso) {
+    const categoryLabel = String(data.categoryLabel || data.category || "خضار").trim();
+    const varietyKey =
+      String(data.varietyKey || "").trim() ||
+      (window.CROPFLOW_VARIETIES &&
+        (window.CROPFLOW_VARIETIES.guessVarietyFromTitle(data.title)?.key ||
+          window.CROPFLOW_VARIETIES.slugifyCustomVariety(data.title))) ||
+      "other";
+
+    return {
+      title: String(data.title || "").trim(),
+      varietyKey,
+      categoryLabel,
+      category: categoryLabel,
+      price: Number(data.price),
+      unit: data.unit || "كغ",
+      qtyAvailable: Number(data.qtyAvailable),
+      availableFrom: data.availableFrom || createdAtIso.slice(0, 10),
+      availableUntil: data.availableUntil || "",
+      imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
+      farmId: data.farmId,
+      farmName: data.farmName,
+      createdAt: createdAtIso
+    };
   }
 
   async function addProduct(data) {
     init();
     const nowIso = new Date().toISOString();
-    const record = {
-      title: String(data.title || "").trim(),
-      category: data.category || "خضار",
-      price: Number(data.price),
-      unit: data.unit || "كغ",
-      qtyAvailable: Number(data.qtyAvailable),
-      availableFrom: data.availableFrom || nowIso.slice(0, 10),
-      availableUntil: data.availableUntil || "",
-      imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
-      farmId: data.farmId,
-      farmName: data.farmName,
-      createdAt: nowIso
-    };
+    const record = buildProductRecord(data, nowIso);
 
     if (useFirebase) {
       const ref = db.collection("products").doc();
@@ -289,7 +441,10 @@
       return finalDoc;
     } else {
       const list = readLS(LS_PRODUCTS, []);
-      const finalDoc = { id: "prod-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), ...record };
+      const finalDoc = {
+        id: "prod-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+        ...record
+      };
       list.unshift(finalDoc);
       writeLS(LS_PRODUCTS, list);
       return finalDoc;
@@ -307,20 +462,7 @@
       items.forEach((data, idx) => {
         const ref = db.collection("products").doc();
         const createdAt = new Date(nowMs - idx * 1000).toISOString();
-        const doc = {
-          id: ref.id,
-          title: String(data.title || "").trim(),
-          category: data.category || "خضار",
-          price: Number(data.price),
-          unit: data.unit || "كغ",
-          qtyAvailable: Number(data.qtyAvailable),
-          availableFrom: data.availableFrom || createdAt.slice(0, 10),
-          availableUntil: data.availableUntil || "",
-          imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
-          farmId: data.farmId,
-          farmName: data.farmName,
-          createdAt
-        };
+        const doc = { id: ref.id, ...buildProductRecord(data, createdAt) };
         batch.set(ref, doc);
         created.push(doc);
       });
@@ -332,17 +474,7 @@
         const createdAt = new Date(nowMs - idx * 1000).toISOString();
         return {
           id: "prod-" + (nowMs + idx) + "-" + Math.random().toString(36).slice(2, 6),
-          title: String(data.title || "").trim(),
-          category: data.category || "خضار",
-          price: Number(data.price),
-          unit: data.unit || "كغ",
-          qtyAvailable: Number(data.qtyAvailable),
-          availableFrom: data.availableFrom || createdAt.slice(0, 10),
-          availableUntil: data.availableUntil || "",
-          imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
-          farmId: data.farmId,
-          farmName: data.farmName,
-          createdAt
+          ...buildProductRecord(data, createdAt)
         };
       });
       writeLS(LS_PRODUCTS, [...created, ...list]);
@@ -352,9 +484,19 @@
 
   async function updateProduct(productId, updates) {
     init();
+    const categoryLabel = String(updates.categoryLabel || updates.category || "خضار").trim();
+    const varietyKey =
+      String(updates.varietyKey || "").trim() ||
+      (window.CROPFLOW_VARIETIES &&
+        (window.CROPFLOW_VARIETIES.guessVarietyFromTitle(updates.title)?.key ||
+          window.CROPFLOW_VARIETIES.slugifyCustomVariety(updates.title))) ||
+      "other";
+
     const clean = {
       title: String(updates.title || "").trim(),
-      category: updates.category || "خضار",
+      varietyKey,
+      categoryLabel,
+      category: categoryLabel,
       price: Number(updates.price),
       unit: updates.unit || "كغ",
       qtyAvailable: Number(updates.qtyAvailable),
@@ -387,6 +529,23 @@
       const list = readLS(LS_PRODUCTS, []).filter((p) => p.id !== productId);
       writeLS(LS_PRODUCTS, list);
     }
+  }
+
+  async function saveMarketAverages(averages) {
+    init();
+    const list = Array.isArray(averages) ? averages : [];
+    if (useFirebase) {
+      const batch = db.batch();
+      list.forEach((avg) => {
+        if (!avg || !avg.varietyKey) return;
+        const ref = db.collection("marketAverages").doc(String(avg.varietyKey));
+        batch.set(ref, avg, { merge: true });
+      });
+      await batch.commit();
+    } else {
+      writeLS(LS_AVERAGES, list);
+    }
+    return list;
   }
 
   async function createOrders(orderPayloads) {
@@ -467,10 +626,162 @@
     }
   }
 
+  async function updateUserProfile(uid, updates) {
+    init();
+    const normPhone = updates.phone ? normalizeJordanPhone(updates.phone) : "";
+    if (updates.phone && !isValidJordanPhone(normPhone)) {
+      throw new Error("أدخل رقم هاتف أردني صحيح يبدأ بـ 077 أو 078 أو 079.");
+    }
+    const optionalEmail = String(updates.email || "").trim().toLowerCase();
+    if (optionalEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(optionalEmail)) {
+      throw new Error("صيغة البريد الإلكتروني غير صحيحة.");
+    }
+
+    const clean = {
+      name: String(updates.name || "").trim(),
+      phone: normPhone,
+      email: optionalEmail
+    };
+    if (updates.role === "farmer") {
+      clean.farmName = String(updates.farmName || updates.name || "").trim();
+      clean.location = String(updates.location || "").trim();
+    }
+    if (updates.avatarUrl !== undefined && updates.avatarUrl !== "") {
+      clean.avatarUrl = String(updates.avatarUrl).trim();
+      if (updates.role === "farmer") {
+        clean.farmImage = clean.avatarUrl;
+      }
+    }
+
+    if (useFirebase) {
+      await db.collection("users").doc(uid).set(clean, { merge: true });
+      const snap = await db.collection("users").doc(uid).get();
+      return snap.exists ? snap.data() : { uid, ...clean };
+    } else {
+      const users = readLS(LS_USERS, []);
+      const idx = users.findIndex((u) => u.uid === uid);
+      if (idx === -1) throw new Error("لم يتم العثور على الحساب.");
+      users[idx] = { ...users[idx], ...clean };
+      writeLS(LS_USERS, users);
+      return sanitizeUser(users[idx]);
+    }
+  }
+
+  async function changePassword(currentPassword, newPassword) {
+    init();
+    if (!newPassword || newPassword.length < 6) {
+      throw new Error("كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.");
+    }
+    if (useFirebase) {
+      const fbUser = auth.currentUser;
+      if (!fbUser) {
+        throw new Error("يرجى تسجيل الدخول أولاً.");
+      }
+      if (!currentPassword) {
+        throw new Error("أدخل كلمة المرور الحالية للتحقق.");
+      }
+      try {
+        const cred = window.firebase.auth.EmailAuthProvider.credential(fbUser.email, currentPassword);
+        await fbUser.reauthenticateWithCredential(cred);
+        await fbUser.updatePassword(newPassword);
+        return true;
+      } catch (err) {
+        const code = (err && err.code) || "";
+        if (code === "auth/wrong-password" || code === "auth/invalid-credential") {
+          throw new Error("كلمة المرور الحالية غير صحيحة.");
+        }
+        if (code === "auth/weak-password") {
+          throw new Error("كلمة المرور الجديدة ضعيفة (6 أحرف على الأقل).");
+        }
+        if (code === "auth/requires-recent-login") {
+          throw new Error("لأمان حسابك، يرجى تسجيل الخروج والدخول مجدداً ثم تغيير كلمة المرور.");
+        }
+        throw new Error((err && err.message) || "تعذر تغيير كلمة المرور.");
+      }
+    } else {
+      const uid = localStorage.getItem(LS_SESSION);
+      const users = readLS(LS_USERS, []);
+      const idx = users.findIndex((u) => u.uid === uid);
+      if (idx === -1) throw new Error("يرجى تسجيل الدخول أولاً.");
+      if (users[idx].password !== currentPassword) {
+        throw new Error("كلمة المرور الحالية غير صحيحة.");
+      }
+      users[idx].password = newPassword;
+      writeLS(LS_USERS, users);
+      return true;
+    }
+  }
+
   /**
-   * Upload image directly to Cloudinary (unsigned upload preset).
-   * If Cloudinary is not configured yet, returns a local DataURL in demo mode so preview & publish still work.
+   * Safely populate the currently logged-in farm (without deleting any account or other farm data).
+   * Uses deterministic doc IDs with merge:true so re-running never duplicates products.
    */
+  async function seedCurrentFarmCrops(userProfile, logFn) {
+    init();
+    const log = typeof logFn === "function" ? logFn : console.log;
+    if (!userProfile || !userProfile.uid) {
+      throw new Error("سجّل دخولك أولاً بحساب مزارع لتعبئة محاصيل مزرعتك.");
+    }
+    if (userProfile.role !== "farmer") {
+      throw new Error("هذا الخيار مخصص لحسابات المزارعين فقط.");
+    }
+
+    const template = (window.CROPFLOW_DEMO && window.CROPFLOW_DEMO.myFarmTemplate) || [];
+    const uid = userProfile.uid;
+    const farmName = userProfile.farmName || userProfile.name || "مزرعة";
+    const uidShort = String(uid).replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "farm";
+    const nowMs = Date.now();
+    const untilDate = new Date(nowMs + 18 * 86400 * 1000).toISOString().slice(0, 10);
+
+    const createdDocs = template.map((t) => {
+      const id = `seed-myfarm-${uidShort}-${t.slug}`;
+      const createdAt = new Date(nowMs - t.hoursAgo * 3600 * 1000).toISOString();
+      const availableFrom = new Date(nowMs - Math.max(24, t.hoursAgo) * 3600 * 1000).toISOString().slice(0, 10);
+      return {
+        id,
+        title: t.title,
+        varietyKey: t.varietyKey,
+        categoryLabel: t.categoryLabel,
+        category: t.categoryLabel,
+        price: Number(t.price),
+        unit: t.unit,
+        qtyAvailable: Number(t.qtyAvailable),
+        availableFrom,
+        availableUntil: untilDate,
+        imageUrl: t.imageUrl,
+        farmId: uid,
+        farmName,
+        createdAt
+      };
+    });
+
+    if (useFirebase) {
+      const batch = db.batch();
+      createdDocs.forEach((doc) => {
+        batch.set(db.collection("products").doc(doc.id), doc, { merge: true });
+      });
+      await batch.commit();
+      if (window.CropFlowMarketAverages) {
+        const allProds = await fetchProducts();
+        const avgs = window.CropFlowMarketAverages.compute(allProds, 72);
+        await saveMarketAverages(avgs).catch(() => {});
+      }
+    } else {
+      const list = readLS(LS_PRODUCTS, []);
+      const byId = {};
+      list.forEach((p) => { byId[p.id] = p; });
+      createdDocs.forEach((doc) => { byId[doc.id] = doc; });
+      const merged = Object.values(byId).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      writeLS(LS_PRODUCTS, merged);
+      if (window.CropFlowMarketAverages) {
+        writeLS(LS_AVERAGES, window.CropFlowMarketAverages.compute(merged, 72));
+      }
+    }
+
+    log(`✓ تمت تعبئة «${farmName}» بـ ${createdDocs.length} محصولاً متنوعاً ضمن آخر 72 ساعة دون مسح أي حساب.`);
+    return createdDocs;
+  }
+
   async function uploadImageToCloudinary(file) {
     if (!file) return "";
     if (!file.type || !file.type.startsWith("image/")) {
@@ -498,7 +809,6 @@
       return data.secure_url || data.url;
     }
 
-    // Fallback when Cloudinary isn't configured yet (reads local preview as DataURL)
     return await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
@@ -508,133 +818,171 @@
   }
 
   /**
-   * Seed the two demo accounts and 6 demo products into Firestore (or reset local demo store).
-   * Idempotent: safe to run more than once.
+   * Safe, idempotent seeding of 10 Jordanian farms, 1 demo buyer, 44 varied crops (48–72h window),
+   * and the marketAverages summary snapshot.
    */
   async function seedDemoData(logFn) {
     init();
     const log = typeof logFn === "function" ? logFn : console.log;
     const demo = window.CROPFLOW_DEMO;
+    const farms = demo.farms || [demo.farmer];
 
     if (!useFirebase) {
       localStorage.removeItem(LS_USERS);
       localStorage.removeItem(LS_PRODUCTS);
-      localStorage.removeItem(LS_ORDERS);
+      localStorage.removeItem(LS_AVERAGES);
       ensureLocalSeed();
-      log("تمت تهيئة البيانات التجريبية في الوضع المحلي (localStorage).");
-      return { mode: "local", farmerUid: demo.farmer.uid };
+      const seededProds = readLS(LS_PRODUCTS, []);
+      log(`تمت تهيئة ${farms.length} مزارع أردنية وحساب مشتري و ${seededProds.length} محصولاً في الوضع المحلي (بدون تكرار).`);
+      return { mode: "local", farmsCount: farms.length, productsCount: seededProds.length };
     }
 
-    // 1) Farmer demo account
-    log("1/3 تجهيز حساب المزارع التجريبي...");
-    let farmerUid;
-    try {
-      const cred = await auth.createUserWithEmailAndPassword(demo.farmer.email, demo.farmer.password);
-      farmerUid = cred.user.uid;
-      log("تم إنشاء حساب المزارع في Firebase Auth.");
-    } catch (err) {
-      if (err && err.code === "auth/email-already-in-use") {
-        const cred = await auth.signInWithEmailAndPassword(demo.farmer.email, demo.farmer.password);
-        farmerUid = cred.user.uid;
-        log("حساب المزارع موجود مسبقاً — تم تسجيل الدخول لتحديث بياناته.");
-      } else {
-        throw err;
-      }
-    }
-
-    const farmerDoc = {
-      uid: farmerUid,
-      name: demo.farmer.name,
-      email: demo.farmer.email,
-      role: "farmer",
-      phone: demo.farmer.phone,
-      farmName: demo.farmer.farmName,
-      location: demo.farmer.location,
-      farmImage: demo.farmer.farmImage
-    };
-    await db.collection("users").doc(farmerUid).set(farmerDoc, { merge: true });
-    log("تم حفظ ملف مزرعة الوادي الأخضر في مجموعة users.");
-
-    // 2) Seed 6 demo products linked to farmerUid (while signed in as farmer!)
-    log("2/3 إضافة المحاصيل التجريبية (6 محاصيل)...");
-    const batch = db.batch();
     const nowMs = Date.now();
-    demo.products.forEach((p, idx) => {
-      const ref = db.collection("products").doc(p.id);
-      batch.set(
-        ref,
+    const todayMs = nowMs;
+    const farmProductsMap = {};
+    (demo.products || []).forEach((p) => {
+      if (!farmProductsMap[p.farmKey]) farmProductsMap[p.farmKey] = [];
+      farmProductsMap[p.farmKey].push(p);
+    });
+
+    const seededDocs = [];
+    let lastFarmUid = null;
+
+    log(`1/3 تجهيز ${farms.length} مزارع أردنية ومحاصيلها (${demo.products.length} محصولاً)...`);
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      const loginEmail = f.authEmail || f.email || phoneToAuthEmail(f.phone);
+      let uid;
+      try {
+        const cred = await auth.createUserWithEmailAndPassword(loginEmail, f.password);
+        uid = cred.user.uid;
+      } catch (err) {
+        if (err && err.code === "auth/email-already-in-use") {
+          const cred = await auth.signInWithEmailAndPassword(loginEmail, f.password);
+          uid = cred.user.uid;
+        } else {
+          throw err;
+        }
+      }
+      lastFarmUid = uid;
+
+      await db.collection("users").doc(uid).set(
         {
-          id: p.id,
-          title: p.title,
-          category: p.category,
-          price: Number(p.price),
-          unit: p.unit,
-          qtyAvailable: Number(p.qtyAvailable),
-          availableFrom: p.availableFrom,
-          availableUntil: p.availableUntil,
-          imageUrl: p.imageUrl,
-          farmId: farmerUid,
-          farmName: demo.farmer.farmName,
-          createdAt: new Date(nowMs - idx * 60000).toISOString()
+          uid,
+          name: f.name,
+          farmName: f.farmName,
+          email: f.email || "",
+          authEmail: loginEmail,
+          role: "farmer",
+          phone: normalizeJordanPhone(f.phone),
+          location: f.location,
+          farmImage: f.farmImage
         },
         { merge: true }
       );
-    });
-    await batch.commit();
-    log("تم حفظ 6 محاصيل تجريبية مرتبطة بمزرعة الوادي الأخضر.");
+
+      const farmItems = farmProductsMap[f.key] || [];
+      if (farmItems.length) {
+        const batch = db.batch();
+        farmItems.forEach((p) => {
+          const ref = db.collection("products").doc(p.id);
+          const createdAt = new Date(nowMs - p.hoursAgo * 3600 * 1000).toISOString();
+          const availableFrom = new Date(nowMs - Math.max(24, p.hoursAgo) * 3600 * 1000).toISOString().slice(0, 10);
+          const availableUntil = new Date(todayMs + 18 * 86400 * 1000).toISOString().slice(0, 10);
+          const doc = {
+            id: p.id,
+            title: p.title,
+            varietyKey: p.varietyKey,
+            categoryLabel: p.categoryLabel,
+            category: p.categoryLabel,
+            price: Number(p.price),
+            unit: p.unit,
+            qtyAvailable: Number(p.qtyAvailable),
+            availableFrom,
+            availableUntil,
+            imageUrl: p.imageUrl,
+            farmId: uid,
+            farmName: f.farmName,
+            createdAt
+          };
+          batch.set(ref, doc, { merge: true });
+          seededDocs.push(doc);
+        });
+        await batch.commit();
+      }
+      log(`  • ${f.farmName} (${f.location}) — ${farmItems.length} محاصيل`);
+
+      // Keep the last farmer signed in briefly to write marketAverages snapshot
+      if (i < farms.length - 1) {
+        await auth.signOut();
+      }
+    }
+
+    if (window.CropFlowMarketAverages && lastFarmUid) {
+      log("2/3 حساب وحفظ متوسط أسعار السوق (آخر 72 ساعة) في marketAverages...");
+      const averages = window.CropFlowMarketAverages.compute(seededDocs, 72);
+      await saveMarketAverages(averages);
+      log(`  • تم تحديث متوسطات ${averages.length} صنفاً.`);
+    }
 
     await auth.signOut();
 
-    // 3) Buyer demo account
     log("3/3 تجهيز حساب المشتري التجريبي...");
+    const b = demo.buyer;
+    const buyerLoginEmail = b.authEmail || b.email;
     let buyerUid;
     try {
-      const cred = await auth.createUserWithEmailAndPassword(demo.buyer.email, demo.buyer.password);
+      const cred = await auth.createUserWithEmailAndPassword(buyerLoginEmail, b.password);
       buyerUid = cred.user.uid;
-      log("تم إنشاء حساب المشتري في Firebase Auth.");
     } catch (err) {
       if (err && err.code === "auth/email-already-in-use") {
-        const cred = await auth.signInWithEmailAndPassword(demo.buyer.email, demo.buyer.password);
+        const cred = await auth.signInWithEmailAndPassword(buyerLoginEmail, b.password);
         buyerUid = cred.user.uid;
-        log("حساب المشتري موجود مسبقاً — تم تسجيل الدخول لتحديث بياناته.");
       } else {
         throw err;
       }
     }
-
-    const buyerDoc = {
-      uid: buyerUid,
-      name: demo.buyer.name,
-      email: demo.buyer.email,
-      role: "buyer",
-      phone: demo.buyer.phone
-    };
-    await db.collection("users").doc(buyerUid).set(buyerDoc, { merge: true });
-    log("تم حفظ ملف مطعم الريف الطازج في مجموعة users.");
-
+    await db.collection("users").doc(buyerUid).set(
+      {
+        uid: buyerUid,
+        name: b.name,
+        email: b.email || "",
+        authEmail: buyerLoginEmail,
+        role: "buyer",
+        phone: normalizeJordanPhone(b.phone)
+      },
+      { merge: true }
+    );
     await auth.signOut();
-    log("تمت العملية بنجاح! تم تسجيل الخروج لتعود للبدء كزائر.");
+    log("اكتملت التهيئة بنجاح دون تكرار!");
 
-    return { mode: "firebase", farmerUid, buyerUid };
+    return { mode: "firebase", farmsCount: farms.length, productsCount: seededDocs.length, buyerUid };
   }
 
   window.CropFlowStore = {
     init,
     isLiveFirebase,
+    normalizeJordanPhone,
+    isValidJordanPhone,
+    phoneToAuthEmail,
     onAuthChange,
     signIn,
     signUp,
     signOut,
+    updateUserProfile,
+    changePassword,
     fetchFarmersMap,
     fetchProducts,
     addProduct,
     addProductsBatch,
     updateProduct,
     deleteProduct,
+    saveMarketAverages,
     createOrders,
     fetchFarmerOrders,
     updateOrderStatus,
     uploadImageToCloudinary,
+    seedCurrentFarmCrops,
     seedDemoData
   };
 
