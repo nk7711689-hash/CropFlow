@@ -34,14 +34,18 @@
     ["tomato_baladi", "https://images.unsplash.com/photo-1592924357228-91a4daadcfea?w=500"],
     ["orange_jaffa", "https://images.unsplash.com/photo-1547514701-42782101795e?w=500"],
     ["cucumber_baladi", "https://images.unsplash.com/photo-1449300079323-02e209d9d3a6?w=500"],
-    ["arugula", "https://upload.wikimedia.org/wikipedia/commons/3/3f/Eruca_vesicaria_BM010755249.jpg"],
-    ["apple_red", "https://upload.wikimedia.org/wikipedia/commons/6/6a/Red_delicious_and_cross_section.jpg"],
-    ["apple_green", "https://upload.wikimedia.org/wikipedia/commons/d/d7/Granny_smith_and_cross_section.jpg"],
+    ["arugula", "https://images.unsplash.com/photo-1784800973189-f5007969c947?w=500"],
+    ["apple_red", "https://images.unsplash.com/photo-1630563451961-ac2ff27616ab?w=500"],
+    ["apple_green", "https://images.unsplash.com/photo-1678942946279-c83e37f32304?w=500"],
     ["banana_valley", "https://images.unsplash.com/photo-1571771894821-ce9b6c11b08e?w=500"],
     ["potato_spunta", "https://images.unsplash.com/photo-1518977676601-b53f82aba655?w=500"],
-    ["eggplant_baladi", "https://upload.wikimedia.org/wikipedia/commons/f/fb/Aubergine.jpg"]
+    ["eggplant_baladi", "https://images.unsplash.com/photo-1528826007177-f38517ce9a8a?w=500"]
   ]);
-  if (cropImageMap.size !== cropKeys.length || new Set(cropImageMap.values()).size !== cropImageMap.size) {
+  if (
+    cropImageMap.size !== cropKeys.length ||
+    cropKeys.some((key) => !cropImageMap.has(key)) ||
+    new Set(cropImageMap.values()).size !== cropImageMap.size
+  ) {
     throw new Error("يجب تخصيص رابط صورة فريد ومطابق لكل صنف أساسي.");
   }
 
