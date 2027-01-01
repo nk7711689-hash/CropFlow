@@ -26,20 +26,25 @@
 
     <div class="bg-stone-50 rounded-2xl p-3.5 border border-stone-100 text-xs text-stone-600 space-y-1.5">
       <p><strong class="text-stone-800">البيانات:</strong> 6 مزارع أردنية و90 عرضاً متنوعاً، ولكل عرض صورة مستقلة.</p>
-      <p>سيتم حذف عروض البذور القديمة فقط، مع الحفاظ على عروض المستخدمين. تبقى حسابات Firebase Auth القديمة كما هي؛ لا يمكن حذفها من صفحة المتصفح.</p>
+      <p>تنفّذ الحسابات والعروض في خطوتين منفصلتين. خطوة العروض تسجّل الدخول للحسابات الموجودة فقط لأن قواعد Firestore تشترط أن يكتب كل مزارع عروضه.</p>
+      <p>ستُمسح عروض البذور التي تملكها حسابات المزارع فقط، وتُحفظ عروض المستخدمين الأخرى. تُحدّث المتوسطات؛ أما حذف مستندات المتوسطات القديمة وملفات الحسابات فتمنعه قواعد Firestore الحالية.</p>
       <p><strong class="text-stone-800">كلمة مرور الحسابات التجريبية:</strong> <span dir="ltr">Crop1234!</span></p>
     </div>
 
-    <button id="seedBtn" onclick="runSeed()" class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-50">
-      مسح البيانات التجريبية القديمة وإعادة التعبئة
+    <button id="accountsBtn" onclick="runAccountSetup()" class="w-full bg-white hover:bg-stone-50 text-stone-800 border border-stone-200 font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-50">
+      1. إنشاء/التحقق من حسابات المزارع الستة
+    </button>
+
+    <button id="seedBtn" onclick="runSeed()" disabled class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-50">
+      2. مسح العروض القديمة وإعادة تعبئة 90 عرضاً ومتوسطات السوق
     </button>
 
     <div id="progressSection" class="hidden space-y-2" aria-live="polite">
       <div class="flex items-center justify-between text-xs">
         <span id="progressLabel" class="font-semibold text-stone-700">جارٍ التحضير...</span>
-        <span id="progressCount" class="font-bold text-emerald-700" dir="ltr">0 / 90</span>
+        <span id="progressCount" class="font-bold text-emerald-700" dir="ltr">0 / 6</span>
       </div>
-      <div class="h-2.5 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-label="تقدم تعبئة البيانات" aria-valuemin="0" aria-valuemax="90" aria-valuenow="0">
+      <div class="h-2.5 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-label="تقدم تهيئة البيانات" aria-valuemin="0" aria-valuemax="6" aria-valuenow="0">
         <div id="progressBar" class="h-full w-0 rounded-full bg-emerald-600 transition-all duration-300"></div>
       </div>
     </div>
@@ -71,6 +76,9 @@
     const progressCount = document.getElementById('progressCount');
     const progressBar = document.getElementById('progressBar');
     const progressTrack = progressBar.parentElement;
+    const accountsBtn = document.getElementById('accountsBtn');
+    const seedBtn = document.getElementById('seedBtn');
+    let accountsReady = false;
 
     function appendLog(msg) {
       const box = document.getElementById('logBox');
@@ -84,34 +92,62 @@
       const current = Math.min(progress.current || 0, total);
       const percent = total ? Math.round((current / total) * 100) : 0;
       const labels = {
+        accounts: 'جارٍ إنشاء/التحقق من الحسابات...',
         clear: 'جارٍ مسح بيانات البذور القديمة...',
         seed: 'جارٍ إضافة المحاصيل...',
+        averages: 'جارٍ تحديث متوسطات السوق...',
         complete: 'اكتملت إعادة التعبئة'
       };
       progressSection.classList.remove('hidden');
       progressLabel.textContent = labels[progress.stage] || 'جارٍ التحضير...';
       progressCount.textContent = `${current} / ${total}`;
       progressBar.style.width = `${percent}%`;
+      progressTrack.setAttribute('aria-valuemax', String(total));
       progressTrack.setAttribute('aria-valuenow', String(current));
     }
 
-    async function runSeed() {
-      if (!window.confirm('سيتم مسح عروض البذور التجريبية القديمة وإعادة إنشاء 6 مزارع و90 محصولاً. هل تريد المتابعة؟')) return;
-      const btn = document.getElementById('seedBtn');
+    async function runAccountSetup() {
       const box = document.getElementById('logBox');
       box.textContent = '';
-      updateProgress({ stage: 'clear', current: 0, total: 90 });
-      btn.disabled = true;
-      btn.textContent = 'جارٍ مسح البيانات وإعادة التعبئة...';
+      accountsBtn.disabled = true;
+      seedBtn.disabled = true;
+      accountsBtn.textContent = 'جارٍ تجهيز الحسابات...';
+      updateProgress({ stage: 'accounts', current: 0, total: 6 });
+      try {
+        const res = await window.CropFlowStore.ensureDemoAccounts(appendLog, updateProgress);
+        accountsReady = true;
+        seedBtn.disabled = false;
+        accountsBtn.textContent = 'اكتملت خطوة الحسابات ✓';
+        appendLog('✓ تم تجهيز ' + res.farmsCount + ' حسابات (' + res.mode + ').');
+      } catch (err) {
+        appendLog('✗ خطأ في تجهيز الحسابات: ' + (err.message || err));
+        progressLabel.textContent = 'تعذر تجهيز الحسابات';
+        accountsBtn.disabled = false;
+        accountsBtn.textContent = 'إعادة محاولة إنشاء/التحقق من الحسابات';
+      }
+    }
+
+    async function runSeed() {
+      if (!accountsReady) {
+        appendLog('أنشئ/تحقق من حسابات المزارع أولاً.');
+        return;
+      }
+      if (!window.confirm('سيتم مسح عروض البذور التجريبية القديمة وإعادة إنشاء 6 مزارع و90 محصولاً. هل تريد المتابعة؟')) return;
+      const box = document.getElementById('logBox');
+      box.textContent = '';
+      updateProgress({ stage: 'clear', current: 0, total: 6 });
+      seedBtn.disabled = true;
+      accountsBtn.disabled = true;
+      seedBtn.textContent = 'جارٍ مسح البيانات وإعادة التعبئة...';
       try {
         const res = await window.CropFlowStore.seedDemoData(appendLog, updateProgress);
         appendLog('✓ اكتملت التهيئة (' + res.mode + ') — ' + res.farmsCount + ' مزارع، ' + res.productsCount + ' محصولاً.');
-        btn.textContent = 'تمت التهيئة بنجاح ✓';
+        seedBtn.textContent = 'تمت التهيئة بنجاح ✓';
       } catch (err) {
         appendLog('✗ خطأ: ' + (err.message || err));
         progressLabel.textContent = 'تعذرت إعادة التعبئة';
-        btn.disabled = false;
-        btn.textContent = 'إعادة المحاولة';
+        seedBtn.disabled = false;
+        seedBtn.textContent = 'إعادة محاولة تعبئة العروض';
       }
     }
   </script>
