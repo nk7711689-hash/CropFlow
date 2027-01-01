@@ -10,7 +10,8 @@ let pendingAction = null;
 let lastView = "home";
 let currentFarmId = null;
 let authMode = "login";
-let farmerTab = "add";
+let farmerTab = "listings";
+let farmerSection = "";
 
 let farmsMap = {};
 let products = [];
@@ -280,6 +281,12 @@ function openProduct(id) {
   document.getElementById("mUnit").textContent = `لكل ${p.unit || "كغ"}`;
   document.getElementById("mQty").textContent = `${p.qtyAvailable} ${p.unit || "كغ"}`;
   document.getElementById("mDates").textContent = `${formatShortDate(p.availableFrom)} → ${formatShortDate(p.availableUntil)}`;
+  const qtyInput = document.getElementById("mAddQty");
+  const availableQty = Math.max(0, Number(p.qtyAvailable || 0) - (cart.find((item) => item.id === p.id)?.count || 0));
+  qtyInput.max = String(availableQty);
+  qtyInput.value = availableQty > 0 ? "1" : "0";
+  qtyInput.disabled = availableQty <= 0;
+  document.getElementById("mAddBtn").disabled = availableQty <= 0;
 
   document.getElementById("mCallBtn").onclick = () =>
     requireAuth(() => openDialer(farm.phone));
@@ -290,8 +297,9 @@ function openProduct(id) {
     );
 
   document.getElementById("mAddBtn").onclick = () => {
+    const quantity = Number(qtyInput.value);
     closeProductModal();
-    addToCart(p.id);
+    addToCart(p.id, quantity);
   };
 
   document.getElementById("productModal").classList.remove("hidden");
@@ -386,20 +394,26 @@ function requireAuth(fn) {
   fn();
 }
 
-function addToCart(id) {
+function addToCart(id, quantity = 1) {
   requireAuth(() => {
     const p = products.find((x) => x.id === id);
     if (!p) return;
+    const requestedCount = Number(quantity);
+    if (!Number.isInteger(requestedCount) || requestedCount < 1) {
+      showToast("أدخل كمية صحيحة");
+      return;
+    }
     const existing = cart.find((x) => x.id === id);
+    const currentCount = existing ? existing.count : 0;
+    if (requestedCount > Number(p.qtyAvailable || 0) - currentCount) {
+      showToast("الكمية المطلوبة تتجاوز المتوفر");
+      return;
+    }
     if (existing) {
-      if (existing.count < Number(p.qtyAvailable || 0)) {
-        existing.count += 1;
-        showToast(`تمت زيادة كمية ${p.title}`);
-      } else {
-        showToast("وصلت للكمية المتوفرة القصوى");
-      }
+      existing.count += requestedCount;
+      showToast(`تمت زيادة كمية ${p.title}`);
     } else {
-      cart.push({ ...p, count: 1 });
+      cart.push({ ...p, count: requestedCount });
       showToast(`تمت إضافة ${p.title} إلى السلة`);
     }
     updateCartBadge();
@@ -557,12 +571,10 @@ function closeOrderSuccess() {
 
 function syncUserUI() {
   const userBtn = document.getElementById("userBtn");
-  const farmerDashBtn = document.getElementById("farmerDashBtn");
   const dashAvatar = document.getElementById("farmerDashAvatar");
 
   if (!currentUser) {
     userBtn.innerHTML = "👤";
-    farmerDashBtn.classList.add("hidden");
     if (dashAvatar) dashAvatar.innerHTML = "🌾";
     return;
   }
@@ -575,7 +587,6 @@ function syncUserUI() {
   }
 
   if (currentUser.role === "farmer") {
-    farmerDashBtn.classList.remove("hidden");
     if (dashAvatar) {
       dashAvatar.innerHTML = avatar
         ? `<img src="${avatar}" alt="" class="w-full h-full object-cover rounded-full" />`
@@ -587,8 +598,6 @@ function syncUserUI() {
         ? `${currentUser.farmName}${currentUser.location ? " • " + currentUser.location : ""}`
         : (window.CropFlowI18n ? window.CropFlowI18n.t("farmerDashSubDefault") : "إدارة المحاصيل والكميات");
     }
-  } else {
-    farmerDashBtn.classList.add("hidden");
   }
 }
 
@@ -981,11 +990,10 @@ async function submitAuth(e) {
 
 function setFarmerTab(tab) {
   farmerTab = tab;
-  document.getElementById("farmerAddBox").classList.toggle("hidden", tab !== "add");
-  document.getElementById("farmerCsvBox").classList.toggle("hidden", tab !== "csv");
+  document.getElementById("farmerListingsBox").classList.toggle("hidden", tab !== "listings");
   document.getElementById("farmerOrdersBox").classList.toggle("hidden", tab !== "orders");
 
-  ["add", "csv", "orders"].forEach((t) => {
+  ["listings", "orders"].forEach((t) => {
     const btn = document.getElementById("fTab" + t.charAt(0).toUpperCase() + t.slice(1));
     if (btn) {
       btn.className = `py-2 rounded-xl text-xs ${
@@ -994,8 +1002,14 @@ function setFarmerTab(tab) {
     }
   });
 
-  if (tab === "add") renderFarmerMyProducts();
+  if (tab === "listings") renderFarmerMyProducts();
   if (tab === "orders") loadFarmerOrders();
+}
+
+function toggleFarmerSection(section) {
+  farmerSection = farmerSection === section ? "" : section;
+  document.getElementById("farmerAddBox").classList.toggle("hidden", farmerSection !== "add");
+  document.getElementById("farmerCsvBox").classList.toggle("hidden", farmerSection !== "csv");
 }
 
 function renderFarmerMyProducts() {
@@ -1619,7 +1633,10 @@ async function saveCsvProducts() {
     renderMarketAverages();
     syncMarketAveragesSnapshot();
     showToast(`تم حفظ ${created.length} محاصيل بنجاح`);
-    setFarmerTab("add");
+    farmerSection = "";
+    document.getElementById("farmerAddBox").classList.add("hidden");
+    document.getElementById("farmerCsvBox").classList.add("hidden");
+    setFarmerTab("listings");
   } catch (err) {
     console.error(err);
     showToast("فشل حفظ ملف CSV في قاعدة البيانات");
@@ -1989,14 +2006,6 @@ function navigate(view) {
     if (el) el.classList.toggle("hidden", v !== view);
   });
   document.getElementById("mainHeader").classList.toggle("hidden", view === "auth");
-
-  const marketBtn = document.getElementById("marketNavBtn");
-  if (marketBtn) {
-    marketBtn.className =
-      view === "market" || view === "variety"
-        ? "text-[11px] font-bold px-2.5 py-1.5 rounded-full bg-emerald-600 text-white border border-emerald-600 transition whitespace-nowrap"
-        : "text-[11px] font-semibold px-2.5 py-1.5 rounded-full bg-white text-stone-700 border border-stone-200 hover:border-emerald-300 transition whitespace-nowrap";
-  }
 
   if (view === "farmer") {
     renderFarmerMyProducts();
