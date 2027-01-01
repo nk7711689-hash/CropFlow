@@ -25,9 +25,9 @@
     </div>
 
     <div class="bg-stone-50 rounded-2xl p-3.5 border border-stone-100 text-xs text-stone-600 space-y-1.5">
-      <p><strong class="text-stone-800">البيانات:</strong> 6 مزارع أردنية و90 عرضاً متنوعاً، ولكل عرض صورة مستقلة.</p>
+      <p><strong class="text-stone-800">البيانات:</strong> 6 مزارع أردنية و90 عرضاً من 9 أصناف أساسية، مع صورة مطابقة لكل صنف.</p>
       <p>تنفّذ الحسابات والعروض في خطوتين منفصلتين. خطوة العروض تسجّل الدخول للحسابات الموجودة فقط لأن قواعد Firestore تشترط أن يكتب كل مزارع عروضه.</p>
-      <p>ستُمسح عروض البذور التي تملكها حسابات المزارع فقط، وتُحفظ عروض المستخدمين الأخرى. تُحدّث المتوسطات؛ أما حذف مستندات المتوسطات القديمة وملفات الحسابات فتمنعه قواعد Firestore الحالية.</p>
+      <p>ستُمسح عروض البذور القديمة التي تملكها حسابات المزارع فقط، وتُحفظ عروض المستخدمين الأخرى. تُحدّث متوسطات الأصناف التسعة لآخر 48 ساعة؛ أما حذف مستندات المتوسطات القديمة وملفات الحسابات فتمنعه قواعد Firestore الحالية.</p>
       <p><strong class="text-stone-800">كلمة مرور الحسابات التجريبية:</strong> <span dir="ltr">Crop1234!</span></p>
     </div>
 
@@ -36,7 +36,7 @@
     </button>
 
     <button id="seedBtn" onclick="runSeed()" disabled class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm py-3 rounded-2xl shadow-sm transition disabled:opacity-50">
-      2. مسح العروض القديمة وإعادة تعبئة 90 عرضاً ومتوسطات السوق
+      2. مسح العروض القديمة وإعادة تعبئة 90 عرضاً ومتوسطات آخر 48 ساعة
     </button>
 
     <div id="progressSection" class="hidden space-y-2" aria-live="polite">
@@ -132,7 +132,7 @@
         appendLog('أنشئ/تحقق من حسابات المزارع أولاً.');
         return;
       }
-      if (!window.confirm('سيتم مسح عروض البذور التجريبية القديمة وإعادة إنشاء 6 مزارع و90 محصولاً. هل تريد المتابعة؟')) return;
+      if (!window.confirm('سيتم مسح عروض البذور التجريبية القديمة وإعادة إنشاء 90 عرضاً من الأصناف التسعة على 6 مزارع. هل تريد المتابعة؟')) return;
       const box = document.getElementById('logBox');
       box.textContent = '';
       updateProgress({ stage: 'clear', current: 0, total: 6 });

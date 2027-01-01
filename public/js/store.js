@@ -826,17 +826,40 @@
     const demo = window.CROPFLOW_DEMO;
     const farms = demo.farms || [demo.farmer];
     const products = demo.products || [];
+    const allowedVarietyKeys = new Set([
+      "tomato_baladi",
+      "orange_jaffa",
+      "cucumber_baladi",
+      "arugula",
+      "apple_red",
+      "apple_green",
+      "banana_valley",
+      "potato_spunta",
+      "eggplant_baladi"
+    ]);
     if (farms.length !== 6 || products.length !== 90 || products.length !== farms.length * 15) {
-      throw new Error("بيانات البذور غير مكتملة: يجب أن يحتوي كل مزارع على 15 محصولاً.");
+      throw new Error("بيانات البذور غير مكتملة: يجب أن تحتوي على 6 مزارع و90 عرضاً.");
     }
     if (farms.some((farm) => products.filter((product) => product.farmKey === farm.key).length !== 15)) {
-      throw new Error("بيانات البذور غير مكتملة: يجب أن يحتوي كل مزارع على 15 محصولاً.");
+      throw new Error("بيانات البذور غير مكتملة: يجب أن يحتوي كل مزارع على 15 عرضاً.");
     }
-    if (new Set(products.map((product) => product.varietyKey)).size !== products.length) {
-      throw new Error("يجب أن يكون كل عرض من عروض البذور لصنف مختلف.");
+    if (
+      products.some((product) => !allowedVarietyKeys.has(product.varietyKey)) ||
+      new Set(products.map((product) => product.varietyKey)).size !== allowedVarietyKeys.size
+    ) {
+      throw new Error("يجب أن تقتصر عروض البذور على الأصناف الأساسية التسعة.");
     }
-    if (products.some((product) => !product.imageUrl || product.imageUrl !== demo.cropImageMap.get(product.varietyKey))) {
+    if (
+      demo.cropImageMap.size !== allowedVarietyKeys.size ||
+      new Set(demo.cropImageMap.values()).size !== demo.cropImageMap.size ||
+      products.some((product) =>
+        !product.imageUrl || product.imageUrl !== demo.cropImageMap.get(product.varietyKey)
+      )
+    ) {
       throw new Error("رابط صورة أحد المحاصيل لا يطابق قاموس صور الأصناف.");
+    }
+    if (products.some((product) => !Number.isFinite(product.hoursAgo) || product.hoursAgo < 0 || product.hoursAgo >= 48)) {
+      throw new Error("يجب أن تكون تواريخ عروض البذور ضمن آخر 48 ساعة.");
     }
     return { demo, farms, products };
   }
@@ -948,7 +971,7 @@
       writeLS(LS_PRODUCTS, [...retainedProducts, ...seededProducts]);
       localStorage.removeItem(LS_AVERAGES);
       if (window.CropFlowMarketAverages) {
-        const averages = window.CropFlowMarketAverages.compute(await fetchProducts(), 72);
+        const averages = window.CropFlowMarketAverages.compute(await fetchProducts(), 48);
         await saveMarketAverages(averages);
         log(`تم تحديث متوسطات ${averages.length} صنفاً في الوضع المحلي.`);
       }
@@ -1015,7 +1038,7 @@
       await signInDemoFarm(farms[0]);
       try {
         const allProducts = await fetchProducts();
-        const averages = window.CropFlowMarketAverages.compute(allProducts, 72);
+        const averages = window.CropFlowMarketAverages.compute(allProducts, 48);
         await saveMarketAverages(averages);
         log(`  • حُدّثت متوسطات ${averages.length} صنفاً.`);
       } finally {
