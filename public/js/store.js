@@ -427,7 +427,7 @@
       description: String(data.description || "").trim(),
       availableFrom: data.availableFrom || createdAtIso.slice(0, 10),
       availableUntil: data.availableUntil || "",
-      imageUrl: data.imageUrl || window.CROPFLOW_DEMO.defaultProductImage,
+      imageUrl: data.imageUrl == null ? window.CROPFLOW_DEMO.defaultProductImage : data.imageUrl,
       farmId: data.farmId,
       farmName: data.farmName,
       createdAt: createdAtIso
@@ -507,7 +507,7 @@
       qtyAvailable: Number(updates.qtyAvailable),
       availableFrom: updates.availableFrom || "",
       availableUntil: updates.availableUntil || "",
-      imageUrl: updates.imageUrl || window.CROPFLOW_DEMO.defaultProductImage
+      imageUrl: updates.imageUrl == null ? window.CROPFLOW_DEMO.defaultProductImage : updates.imageUrl
     };
 
     if (useFirebase) {

@@ -41,6 +41,19 @@ function safeUrl(url, fallback) {
   return fallback || "";
 }
 
+function productImageUrl(product) {
+  const image = safeUrl(product && product.imageUrl, "");
+  if (image) return image;
+
+  const varietyKey = product && product.varietyKey;
+  const mappedImage = window.CROPFLOW_DEMO.cropImageMap.get(varietyKey);
+  if (mappedImage) return mappedImage;
+
+  const variety = window.CROPFLOW_VARIETIES &&
+    window.CROPFLOW_VARIETIES.findVarietyByKey(varietyKey);
+  return variety && variety.key !== "other" ? safeUrl(variety.defaultImage, "") : "";
+}
+
 function formatShortDate(dateStr) {
   if (!dateStr) return "--";
   const s = String(dateStr);
@@ -153,7 +166,7 @@ function clearHomeVarietyFilter() {
 
 function createCardHTML(p) {
   const farm = getFarmInfo(p.farmId, p.farmName);
-  const img = safeUrl(p.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
+  const img = productImageUrl(p);
   const price = Number(p.price || 0).toFixed(2);
   const untilLabel = formatShortDate(p.availableUntil);
   const safeId = escapeHtml(p.id);
@@ -164,7 +177,7 @@ function createCardHTML(p) {
   return `
     <div onclick="openProduct('${safeId}')" class="bg-white rounded-3xl overflow-hidden border border-stone-200/70 shadow-sm cursor-pointer hover:shadow-md transition">
       <div class="relative aspect-square bg-stone-100">
-        <img src="${img}" alt="${escapeHtml(p.title)}" loading="lazy" class="w-full h-full object-cover" />
+        ${img ? `<img src="${img}" alt="${escapeHtml(p.title)}" loading="lazy" class="w-full h-full object-cover" />` : ""}
         <span class="absolute bottom-2 right-2 bg-white/90 backdrop-blur-sm text-[10px] font-bold text-stone-700 px-2 py-0.5 rounded-full">
           ${untilPrefix} ${escapeHtml(untilLabel)}
         </span>
@@ -269,8 +282,12 @@ function openProduct(id) {
   if (!p) return;
   const farm = getFarmInfo(p.farmId, p.farmName);
 
-  document.getElementById("mImg").src = safeUrl(p.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
-  document.getElementById("mImg").alt = p.title || "";
+  const productImg = document.getElementById("mImg");
+  const imageUrl = productImageUrl(p);
+  if (imageUrl) productImg.src = imageUrl;
+  else productImg.removeAttribute("src");
+  productImg.alt = p.title || "";
+  productImg.classList.toggle("hidden", !imageUrl);
   document.getElementById("mTitle").textContent = p.title || "";
   document.getElementById("mFarmBtn").textContent = `🏡 ${farm.name} • ${farm.location}`;
   document.getElementById("mFarmBtn").onclick = () => {
@@ -456,10 +473,11 @@ function renderCart() {
       const unitPrice = Number(item.price || 0);
       sum += unitPrice * item.count;
       const safeId = escapeHtml(item.id);
+      const img = productImageUrl(item);
       return `
         <div class="flex items-center justify-between bg-stone-50 rounded-2xl p-2.5 border border-stone-100">
           <div class="flex items-center gap-2.5 min-w-0">
-            <img src="${safeUrl(item.imageUrl, window.CROPFLOW_DEMO.defaultProductImage)}" alt="${escapeHtml(item.title)}" class="w-12 h-12 rounded-xl object-cover shrink-0" />
+            ${img ? `<img src="${img}" alt="${escapeHtml(item.title)}" class="w-12 h-12 rounded-xl object-cover shrink-0" />` : ""}
             <div class="min-w-0">
               <p class="text-xs font-bold text-stone-800 truncate">${escapeHtml(item.title)}</p>
               <p class="text-[10px] text-stone-400">متوفر: ${escapeHtml(item.qtyAvailable)} ${escapeHtml(item.unit || "كغ")} · ${unitPrice.toFixed(2)} د.أ</p>
@@ -1023,10 +1041,11 @@ function renderFarmerMyProducts() {
   box.innerHTML = mine
     .map((p) => {
       const safeId = escapeHtml(p.id);
+      const img = productImageUrl(p);
       return `
         <div class="bg-white rounded-2xl p-2.5 border border-stone-200/70 flex items-center justify-between gap-2.5">
           <div class="flex items-center gap-2.5 min-w-0">
-            <img src="${safeUrl(p.imageUrl, window.CROPFLOW_DEMO.defaultProductImage)}" alt="${escapeHtml(p.title)}" class="w-11 h-11 rounded-xl object-cover shrink-0" />
+            ${img ? `<img src="${img}" alt="${escapeHtml(p.title)}" class="w-11 h-11 rounded-xl object-cover shrink-0" />` : ""}
             <div class="min-w-0">
               <p class="text-xs font-bold text-stone-800 truncate">${escapeHtml(p.title)}</p>
               <p class="text-[10px] text-stone-400">${Number(p.price).toFixed(2)} د.أ / ${escapeHtml(p.unit)} • متوفر ${escapeHtml(p.qtyAvailable)}</p>
@@ -1209,7 +1228,7 @@ function openEditProduct(id) {
   if (!p) return showToast("تعذر العثور على المحصول");
 
   editingProductId = p.id;
-  editingProductImageUrl = p.imageUrl || window.CROPFLOW_DEMO.defaultProductImage;
+  editingProductImageUrl = productImageUrl(p);
 
   const catLabel = p.categoryLabel || p.category || "خضار";
   const vKey =
@@ -1227,7 +1246,9 @@ function openEditProduct(id) {
   document.getElementById("editFrom").value = p.availableFrom || "";
   document.getElementById("editUntil").value = p.availableUntil || "";
   document.getElementById("editImgFile").value = "";
-  document.getElementById("editImgPreviewWrap").innerHTML = `<img src="${safeUrl(editingProductImageUrl, window.CROPFLOW_DEMO.defaultProductImage)}" alt="${escapeHtml(p.title)}" class="w-full h-full object-cover" />`;
+  document.getElementById("editImgPreviewWrap").innerHTML = editingProductImageUrl
+    ? `<img src="${editingProductImageUrl}" alt="${escapeHtml(p.title)}" class="w-full h-full object-cover" />`
+    : "";
   document.getElementById("editImgLabel").textContent = "استبدال الصورة (اختياري)";
   document.getElementById("editImgHint").textContent = "JPG, PNG, WEBP — عبر Cloudinary";
 
@@ -1308,7 +1329,7 @@ async function saveEditedProduct() {
       qtyAvailable,
       availableFrom,
       availableUntil,
-      imageUrl: editingProductImageUrl || window.CROPFLOW_DEMO.defaultProductImage
+      imageUrl: editingProductImageUrl
     };
 
     await window.CropFlowStore.updateProduct(targetId, updates);
@@ -1621,7 +1642,10 @@ async function saveCsvProducts() {
   try {
     const payload = parsedCsvRows.map((r) => ({
       ...r,
-      imageUrl: window.CROPFLOW_DEMO.defaultProductImage,
+      imageUrl: window.CROPFLOW_DEMO.cropImageMap.get(r.varietyKey) ||
+        (window.CROPFLOW_VARIETIES &&
+          window.CROPFLOW_VARIETIES.findVarietyByKey(r.varietyKey)?.defaultImage) ||
+        "",
       farmId: currentUser.uid,
       farmName: currentUser.farmName || currentUser.name
     }));
@@ -1879,12 +1903,12 @@ function renderMarketAverages() {
       const farmLabel = m.farmNames && m.farmNames.length > 1
         ? `${m.latestFarmName} +${m.farmNames.length - 1}`
         : (m.latestFarmName || (isEn ? "Farm" : "مزرعة"));
-      const safeImg = safeUrl(m.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
+      const safeImg = safeUrl(m.imageUrl, "");
 
       return `
         <div onclick="openVarietyDetail('${escapeHtml(m.varietyKey)}')" class="bg-white rounded-3xl overflow-hidden border border-stone-200/70 shadow-sm cursor-pointer hover:shadow-md transition">
           <div class="relative aspect-[4/3] bg-stone-100">
-            <img src="${safeImg}" alt="${escapeHtml(displayName)}" loading="lazy" class="w-full h-full object-cover" />
+            ${safeImg ? `<img src="${safeImg}" alt="${escapeHtml(displayName)}" loading="lazy" class="w-full h-full object-cover" />` : ""}
             <span class="absolute top-2 right-2 bg-white/90 backdrop-blur-sm text-[10px] font-bold text-stone-700 px-2 py-0.5 rounded-full">
               ${escapeHtml(m.categoryLabel)}
             </span>
@@ -1947,11 +1971,11 @@ function renderVarietyDetail(varietyKey) {
   const offersWord = isEn
     ? `${summary.offersCount} offer${summary.offersCount === 1 ? "" : "s"}`
     : (summary.offersCount === 1 ? "عرض واحد" : summary.offersCount === 2 ? "عرضان" : `${summary.offersCount} عروض`);
-  const safeImg = safeUrl(summary.imageUrl, window.CROPFLOW_DEMO.defaultProductImage);
+  const safeImg = safeUrl(summary.imageUrl, "");
 
   headerEl.innerHTML = `
     <div class="flex items-center gap-3.5">
-      <img src="${safeImg}" alt="${escapeHtml(displayName)}" class="w-20 h-20 rounded-2xl object-cover border border-stone-100 shrink-0" />
+      ${safeImg ? `<img src="${safeImg}" alt="${escapeHtml(displayName)}" class="w-20 h-20 rounded-2xl object-cover border border-stone-100 shrink-0" />` : ""}
       <div class="flex-1 min-w-0 space-y-1">
         <span class="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100">${escapeHtml(summary.categoryLabel)}</span>
         <h2 class="text-base font-extrabold text-stone-800 truncate">${escapeHtml(displayName)}</h2>

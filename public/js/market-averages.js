@@ -30,10 +30,7 @@
       varietyName: String(product.title || "صنف").trim(),
       varietyNameEn: String(product.title || "Variety").trim(),
       categoryLabel: product.categoryLabel || product.category || "أخرى",
-      defaultImage:
-        (catalog && catalog.getCategoryDefaultImage(product.categoryLabel || product.category)) ||
-        (window.CROPFLOW_DEMO && window.CROPFLOW_DEMO.defaultProductImage) ||
-        ""
+      defaultImage: ""
     };
   }
 

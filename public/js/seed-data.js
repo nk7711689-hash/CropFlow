@@ -86,6 +86,14 @@
       });
     });
   });
+  if (
+    products.length !== 90 ||
+    farms.some((farm) => products.filter((product) => product.farmKey === farm.key).length !== 15) ||
+    new Set(products.map((product) => product.varietyKey)).size !== 9 ||
+    products.some((product) => product.imageUrl !== cropImageMap.get(product.varietyKey))
+  ) {
+    throw new Error("يجب أن تتكون بيانات البذور من 90 عرضاً للأصناف التسعة بصورها المطابقة.");
+  }
 
   const legacySeedEmails = [
     "farmer@cropflow.demo",
